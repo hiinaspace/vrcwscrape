@@ -106,3 +106,16 @@ def test_flag_held_through_the_post_extract_dolt_restart(rig, monkeypatch):
     assert i_restart, log
     assert all("flag_held=True" in log[i] for i in i_restart), log  # the scraper is still locked out while dolt-0 is deleted
     assert log.index("flag_clear (held=True)") > max(i_restart) and flag_value() == 0
+
+
+def test_thumb_warning_summary_terminates(rig):
+    """The exit summary re-says every THUMB-WARNING, and say() records those: it once iterated the live list forever (115M log lines)."""
+    R.WARNINGS.clear()
+    dj = json.loads((R.STATE / "deployed.json").read_text())
+    dj["commitTime"] = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())  # fresh: the staleness check must not fail this run
+    (R.STATE / "deployed.json").write_text(json.dumps(dj))
+    R.say("THUMB-WARNING: appended packs are 10.2% of bytes")
+    n = len(R.WARNINGS)
+    assert R.main() == 0  # no-op run; the finally block prints the summary
+    assert n == 1 and len(R.WARNINGS) == 1 + 1  # said once more by the summary, not unboundedly
+    assert json.loads((R.STATE / "runs" / f"{R.RUN_ID}.json").read_text())["noop"] is True

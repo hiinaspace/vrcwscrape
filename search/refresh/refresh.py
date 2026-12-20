@@ -502,7 +502,7 @@ def main() -> int:
         say("---- timings ----")
         for n, s in TIMINGS:
             say(f"{s:8.0f}s  {n}")
-        for w in WARNINGS:
+        for w in list(WARNINGS):  # a copy: say() appends THUMB-WARNING lines to WARNINGS, so iterating it live never ends
             say(w)
         say(f"{total:8.0f}s  TOTAL ({'ok' if ok else 'FAILED'})")
         (STATE / "runs" / f"{RUN_ID}.json").write_text(json.dumps({"ok": ok, "dry": DRY, "noop": noop, "warnings": WARNINGS, "total": total, "steps": TIMINGS}))
