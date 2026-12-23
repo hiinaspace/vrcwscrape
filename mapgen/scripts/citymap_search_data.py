@@ -18,6 +18,7 @@ import shapely
 
 M = 111319.49079327358
 K = 12
+PART = 200  # web/src/citymap.js has the same number
 data, fill_dir, out = map(Path, sys.argv[1:4])
 out.mkdir(parents=True, exist_ok=True)
 d = pl.read_parquet(
@@ -27,19 +28,32 @@ homes = pl.read_parquet(fill_dir / "lots.parquet").filter(pl.col("row") >= 0)
 at = np.zeros((len(d), 2), np.float32)
 pads = shapely.from_wkb(homes["pad"])
 at[homes["row"].to_numpy()] = shapely.get_coordinates(shapely.centroid(pads)) / M
-at.tofile(out / "at.f32")
-(out / "worlds.json").write_text(
-    json.dumps(
+
+
+def dump(path: Path, value: dict) -> None:
+    text = json.dumps(value, ensure_ascii=False, separators=(",", ":"))
+    path.write_text(text)
+
+
+# search needs every name; ``p`` is popularity, enough to rank by
+visits = d["visits"].fill_null(0).to_numpy()
+names = d["name"].fill_null("").to_list()
+rank = np.round(10 * np.log10(np.maximum(visits, 1))).astype(int).tolist()
+dump(out / "names.json", {"n": names, "p": rank})
+# everything else comes in parts of PART rows, so a click fetches only what it shows
+(out / "parts").mkdir(exist_ok=True)
+for i in range(0, len(d), PART):
+    q = d[i : i + PART]
+    dump(
+        out / f"parts/{i // PART}.json",
         {
-            "id": d["world_id"].to_list(),
-            "n": d["name"].to_list(),
-            "a": d["author_name"].to_list(),
-            "v": d["visits"].to_list(),
+            "id": q["world_id"].to_list(),
+            "n": names[i : i + PART],
+            "a": q["author_name"].to_list(),
+            "v": visits[i : i + PART].tolist(),
+            "at": np.round(at[i : i + PART].astype(float), 6).tolist(),
         },
-        ensure_ascii=False,
-        separators=(",", ":"),
     )
-)
 vectors = data / "gemma2_full_f16.npy"
 key = hashlib.sha256("\n".join(d["world_id"].to_list()).encode())
 key.update(f"{vectors.stat().st_size} {K}".encode())

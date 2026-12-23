@@ -10,6 +10,8 @@ const idle = (page) => page.evaluate(() => new Promise((r) => { const m = window
 for (const [kind, viewport] of [["desktop", { width: 1440, height: 900 }], ["phone", { width: 390, height: 844 }]]) {
   const page = await browser.newPage({ viewport });
   page.on("pageerror", (e) => check("no page error", false, e.message));
+  let bytes = 0;
+  page.on("response", async (r) => { if (/names|parts|near/.test(r.url())) bytes += (await r.body().catch(() => "")).length; });
   await page.goto(url);
   await page.waitForFunction(() => window.__map?.loaded(), null, { timeout: 15000 });
   await idle(page);
@@ -39,14 +41,17 @@ for (const [kind, viewport] of [["desktop", { width: 1440, height: 900 }], ["pho
     const h = m.queryRenderedFeatures({ layers: ["homes"] }).find((f) => { const p = m.project(f.geometry.coordinates[0][0]); return p.x > 60 && p.x < innerWidth - 60 && p.y > 300 && p.y < innerHeight - 100 && mid(f).every((q) => m.queryRenderedFeatures(q, { layers: ["world-names", "homes"] })[0]?.properties.r === f.properties.r); });
     const c = h.geometry.coordinates[0]; const p = m.project([(c[0][0] + c[2][0]) / 2, (c[0][1] + c[2][1]) / 2]);
     const top = m.queryRenderedFeatures(p, { layers: ["world-names", "homes"] })[0];
-    const d = await (await fetch("/citymap/worlds.json")).json();
-    return { x: p.x, y: p.y, n: d.n[top.properties.r], id: d.id[top.properties.r] };
+    const r = top.properties.r;
+    const dir = new URL(".", new URL(new URLSearchParams(location.search).get("tiles") ?? "/citymap/map.pmtiles", location.href));
+    const d = await (await fetch(new URL(`parts/${Math.floor(r / 200)}.json`, dir))).json();
+    return { x: p.x, y: p.y, n: d.n[r % 200], id: d.id[r % 200] };
   });
   await page.mouse.click(want.x, want.y);
   await page.waitForSelector(".maplibregl-popup b");
   const got = await page.textContent(".maplibregl-popup b");
   const href = await page.getAttribute(".maplibregl-popup a", "href");
   check(`${kind} building opens its own world`, got === want.n && href.endsWith(want.id), got);
+  console.log(`     ${kind} data downloaded, map tiles aside: ${(bytes / 1e6).toFixed(2)} MB uncompressed`);
   await page.close();
 }
 await browser.close();
