@@ -22,7 +22,7 @@ t, net, _, _ = pickle.loads((src / f"{style}.pkl").read_bytes())
 xy, visits = np.load(src / "xy.npy"), np.load(src / "visits.npy")
 cs = fill.cells(t, net)
 t0 = time.time()
-res = fill.fill(t, cs, xy, visits, workers=workers)
+res = fill.fill(t, cs, xy, visits, workers=int(workers))
 lots = [
     (r["i"], q["row"], q["kind"], q["lot"], q["pad"]) for r in res for q in r["lots"]
 ]

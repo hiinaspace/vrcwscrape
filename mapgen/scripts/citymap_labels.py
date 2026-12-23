@@ -48,6 +48,7 @@ big = {int(k) for k in order[:10]}
 size = [14 if int(k) in big else 11 for k in order]
 span = max(np.ptp(np.array(t.land.bounds).reshape(2, 2), axis=0) * [1, 1.5]) * 1.04
 labels = {
+    "names": NAMES,
     "all": spaced(towns[order], [NAMES[k] for k in order], size, span),
     "region": spaced(
         towns[order], [NAMES[k] for k in order], [z + 4 for z in size], 16000

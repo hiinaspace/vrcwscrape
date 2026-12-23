@@ -1,0 +1,14 @@
+html, body, #map { height: 100%; margin: 0; }
+body { font: 14px/1.35 "Noto Sans", system-ui, sans-serif; color: #333; }
+#search { position: absolute; top: 12px; left: 12px; width: min(340px, calc(100vw - 24px)); }
+#search input {
+  box-sizing: border-box; width: 100%; padding: 11px 14px; font: inherit; font-size: 16px;
+  border: 0; border-radius: 8px; background: #fff; box-shadow: 0 1px 4px #0004;
+}
+#hits { list-style: none; margin: 6px 0 0; padding: 0; background: #fff; border-radius: 8px; overflow: hidden; box-shadow: 0 1px 4px #0004; }
+#hits:empty { display: none; }
+#hits button { display: block; width: 100%; padding: 8px 14px; border: 0; background: none; font: inherit; text-align: left; cursor: pointer; }
+#hits button:hover, #hits button:focus-visible { background: #f0eee8; }
+#hits small, .maplibregl-popup small { color: #6b6b6b; }
+.maplibregl-popup-content { border-radius: 8px; padding: 12px 28px 12px 14px; font: inherit; }
+.maplibregl-popup-content b { display: block; font-size: 15px; }

@@ -1,0 +1,141 @@
+"""Write map layers as GeoJSON lines and pack them into one PMTiles file.
+
+The map is flat metres. It is placed on the equator, where web-mercator metres are true,
+so a web map library can show it without a custom projection.
+"""
+
+import json
+import pickle
+import shutil
+import subprocess
+import sys
+import time
+from pathlib import Path
+
+import numpy as np
+import polars as pl
+import shapely
+from scipy import ndimage as ndi
+from scipy.spatial import KDTree
+
+from mapgen.citymap import draw
+
+M = 111319.49079327358  # metres per degree at the equator
+net_pkl, fill_dir, worlds, labels_pkl, out = map(Path, sys.argv[1:6])
+tmp = out.with_suffix(".layers")
+tmp.mkdir(parents=True, exist_ok=True)
+t, net, towns, mass = pickle.loads(net_pkl.read_bytes())
+t0 = time.time()
+
+
+def tick(m):
+    print(f"{time.time() - t0:6.1f}s {m}", flush=True)
+
+
+def write(name, geoms, props, minzoom, maxzoom=15):
+    """One feature per line; ``minzoom`` is a number or one per feature."""
+    g = shapely.transform(np.asarray(geoms, dtype=object), lambda c: c / M)
+    text = shapely.to_geojson(g)
+    mz = np.broadcast_to(minzoom, len(text))
+    with (tmp / f"{name}.geojsonl").open("w") as f:
+        for s, p, z in zip(text, props, mz, strict=True):
+            zooms = json.dumps({"minzoom": int(z), "maxzoom": maxzoom})
+            f.write(
+                f'{{"type":"Feature","tippecanoe":{zooms},"properties":'
+                f'{json.dumps(p, ensure_ascii=False)},"geometry":{s}}}\n'
+            )
+    tick(f"{name} {len(text)}")
+
+
+def tint(level):
+    """Built-up ground as polygons, from the same smoothed density the renderer uses."""
+    from skimage.measure import find_contours
+
+    g = ndi.gaussian_filter(t.fine, 150 / t.cell)
+    rings = [
+        shapely.Polygon(t.to_world(c)).buffer(0)
+        for c in find_contours(np.pad(g, 1), level)
+        if len(c) > 8
+    ]
+    rings.sort(key=lambda p: -p.area)
+    shape = shapely.Polygon()
+    for r in rings:  # a ring inside another is a hole
+        shape = shape.symmetric_difference(r)
+    return shape.intersection(t.land)
+
+
+write("land", shapely.get_parts(t.land), [{}] * len(t.land.geoms), 0)
+for name, level in (("urban", 7e-4), ("core", 1.8e-3)):
+    parts = [p for p in shapely.get_parts(tint(level)) if p.geom_type == "Polygon"]
+    write(name, parts, [{}] * len(parts), 7)
+gate = {"motorway": 0, "primary": 7, "secondary": 9, "tertiary": 10}
+write(
+    "roads",
+    [shapely.LineString(x) for x in net.lines],
+    [{"class": k} for k in net.cls],
+    [gate[k] for k in net.cls],
+)
+
+districts = shapely.from_wkb(pl.read_parquet(fill_dir / "districts.parquet")["geom"])
+side = draw.streets(net, districts)
+side = side[shapely.length(side) > 3]
+write("streets", side, [{}] * len(side), 12)
+
+lots = pl.read_parquet(fill_dir / "lots.parquet")
+green = lots.filter(pl.col("kind") != "lot")
+g = shapely.from_wkb(green["lot"])
+g = g[shapely.area(g) > 60]
+write("parks", g, [{}] * len(g), 12)
+
+homes = lots.filter((pl.col("kind") == "lot") & (pl.col("row") >= 0))
+d = pl.read_parquet(worlds, columns=["world_id", "name", "visits", "author_name"])
+d = d[homes["row"].to_numpy()]
+pads = shapely.from_wkb(homes["pad"])
+write("homes", pads, [{"r": r} for r in homes["row"].to_list()], 14)
+
+# A world's name first shows at the zoom where it is the most visited one around it.
+at = shapely.get_coordinates(shapely.centroid(pads))
+rank = np.empty(len(at), int)
+rank[np.argsort(-d["visits"].to_numpy(), kind="stable")] = np.arange(len(at))
+first = np.full(len(at), 16)
+tree = KDTree(at)
+for z in range(15, 11, -1):
+    reach = 110 * 78271.5 / 2**z  # 110 px between label centres
+    alive = np.flatnonzero(first <= z + 1)
+    sub = KDTree(at[alive])
+    near = sub.query_ball_point(at[alive], reach / 2)
+    best = np.array([rank[alive[n]].min() for n in near])
+    first[alive[best == rank[alive]]] = z
+first = np.minimum(first, 15)
+props = [
+    {"r": r, "id": w, "n": n, "a": a, "v": v, "k": k}
+    for r, w, n, a, v, k in zip(
+        homes["row"].to_list(),
+        d["world_id"].to_list(),
+        d["name"].to_list(),
+        d["author_name"].to_list(),
+        d["visits"].to_list(),
+        rank.tolist(),
+        strict=True,
+    )
+]
+write("worlds", [shapely.Point(p) for p in at], props, first)
+
+names = pickle.loads(labels_pkl.read_bytes())["names"]
+order = np.argsort(-mass)
+write(
+    "places",
+    [shapely.Point(towns[k]) for k in order],
+    [{"n": names[k], "k": i} for i, k in enumerate(order)],
+    0,
+)
+out.unlink(missing_ok=True)
+layers = [f"-L{p.stem}:{p}" for p in sorted(tmp.glob("*.geojsonl"))]
+subprocess.run(
+    ["tippecanoe", "-o", out, "-Z6", "-z15", "-r1", "--no-feature-limit"]
+    + ["--no-tile-size-limit", "--no-tiny-polygon-reduction", "-q", "--buffer=8"]
+    + layers,
+    check=True,
+)
+shutil.rmtree(tmp)
+tick(f"{out} {out.stat().st_size / 1e6:.1f} MB")
