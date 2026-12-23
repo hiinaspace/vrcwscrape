@@ -67,7 +67,8 @@ def build_terrain(
     fine_m: float = 90.0,
     broad_m: float = 330.0,
     water_quantile: float = 0.012,
-    min_island_worlds: int = 150,
+    min_island_worlds: int = 40,
+    hinterland_m: float = 0.0,
 ) -> Terrain:
     """Rasterise points and cut land where the town-scale density is not negligible."""
     pad = 2500.0
@@ -84,6 +85,9 @@ def build_terrain(
     cut = np.quantile(at, water_quantile) * np.exp(1.1 * _fractal(broad.shape, cell))
     mask = broad > cut
     mask |= ndi.gaussian_filter(h, 130 / cell) / cell**2 > 6e-5
+    if hinterland_m:  # countryside: everything within reach of a settlement is land
+        reach = ndi.distance_transform_edt(~mask) * cell
+        mask = reach < hinterland_m * np.exp(0.45 * _fractal(broad.shape, cell, 11))
     r = max(1, round(220 / cell))
     yy, xx = np.ogrid[-r : r + 1, -r : r + 1]
     mask = ndi.binary_closing(mask, xx**2 + yy**2 <= r * r)

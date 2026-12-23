@@ -12,3 +12,10 @@ body { font: 14px/1.35 "Noto Sans", system-ui, sans-serif; color: #333; }
 #hits small, .maplibregl-popup small { color: #6b6b6b; }
 .maplibregl-popup-content { border-radius: 8px; padding: 12px 28px 12px 14px; font: inherit; }
 .maplibregl-popup-content b { display: block; font-size: 15px; }
+#hits .none { padding: 10px 14px; color: #6b6b6b; }
+.maplibregl-popup-content small, .maplibregl-popup-content a { display: block; }
+.maplibregl-popup-content h2 { margin: 10px 0 2px; font-size: 13px; }
+.maplibregl-popup-content ol { margin: 0; padding-left: 22px; max-height: 190px; overflow: auto; }
+.maplibregl-popup-content button { border: 0; padding: 2px 0; background: none; font: inherit; color: #174ea6; text-align: left; cursor: pointer; }
+.maplibregl-popup-content .maplibregl-popup-close-button { padding: 4px 9px; font-size: 18px; color: #555; }
+.maplibregl-popup-content .all { margin-top: 8px; font-weight: 600; }

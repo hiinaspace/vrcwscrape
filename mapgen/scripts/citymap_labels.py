@@ -6,6 +6,7 @@ from pathlib import Path
 
 import numpy as np
 import polars as pl
+from scipy.spatial import KDTree
 
 NAMES = """Midtown;Rainyside;Slumber Bay;Club District;Café Quarter;Hub Central
 Horror Hollow;Winterton;Bedroom Point;Furry Harbor;Korea Town;Beachside;Pinewood
@@ -16,8 +17,23 @@ Chinese Quarter;Avatar City;Gallery Row;Pizzeria Flats;Homestead"""
 NAMES = [n for row in NAMES.split("\n") for n in row.split(";")]
 
 src, style, parquet = Path(sys.argv[1]), sys.argv[2], sys.argv[3]
-fill_pkl = Path(sys.argv[4]) if len(sys.argv) > 4 else None
+fill_pkl = Path(sys.argv[4]) if len(sys.argv) > 4 and sys.argv[4] != "-" else None
 t, net, towns, mass = pickle.loads((src / f"{style}.pkl").read_bytes())
+if (
+    len(sys.argv) > 5
+):  # names belong to the worlds: carry them over from the first layout
+    old = Path(sys.argv[5])
+    _, _, old_towns, _ = pickle.loads((old / f"{style}.pkl").read_bytes())
+    was = KDTree(old_towns).query(np.load(old / "xy.npy"))[1]
+    near = KDTree(np.load(src / "xy.npy")).query(towns, k=400)[1]
+    votes = np.array([np.bincount(was[n], minlength=len(NAMES)) for n in near])
+    NAMES_OLD, NAMES = NAMES, [""] * len(towns)
+    for k in np.argsort(-votes.max(axis=1)):
+        best = int(np.argmax(votes[k]))
+        if votes[k, best] > 0:
+            NAMES[k] = NAMES_OLD[best]
+            votes[:, best] = 0
+    print("unnamed towns", [i for i, n in enumerate(NAMES) if not n])
 assert len(towns) == len(NAMES)
 
 

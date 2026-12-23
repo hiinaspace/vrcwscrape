@@ -14,6 +14,8 @@ ap.add_argument("coords", type=Path)
 ap.add_argument("out", type=Path)
 ap.add_argument("--styles", default="field,organic,hybrid")
 ap.add_argument("--towns", type=int, default=45)
+ap.add_argument("--hinterland", type=float, default=0.0)
+ap.add_argument("--gap", type=float, default=900.0)
 a = ap.parse_args()
 a.out.mkdir(parents=True, exist_ok=True)
 t0 = time.time()
@@ -23,9 +25,9 @@ def tick(m):
     print(f"{time.time() - t0:6.1f}s {m}", flush=True)
 
 
-xy = terrain.compact_islands(terrain.scale_to_metres(np.load(a.coords)))
+xy = terrain.compact_islands(terrain.scale_to_metres(np.load(a.coords)), gap=a.gap)
 np.save(a.out / "xy.npy", xy)
-t = terrain.build_terrain(xy)
+t = terrain.build_terrain(xy, hinterland_m=a.hinterland)
 tick(
     f"terrain {t.fine.shape} cell {t.cell:.0f} m, "
     f"land {t.land.area / 1e6:.0f} km2 in {len(t.land.geoms)} parts"

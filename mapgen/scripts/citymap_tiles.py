@@ -91,6 +91,11 @@ homes = lots.filter((pl.col("kind") == "lot") & (pl.col("row") >= 0))
 d = pl.read_parquet(worlds, columns=["world_id", "name", "visits", "author_name"])
 d = d[homes["row"].to_numpy()]
 pads = shapely.from_wkb(homes["pad"])
+# slivers vanish when a tile rounds its coordinates; give every world a visible building
+b = shapely.bounds(pads)
+thin = np.minimum(b[:, 2] - b[:, 0], b[:, 3] - b[:, 1]) < 3.0
+pads[thin] = shapely.buffer(shapely.centroid(pads[thin]), 2.5, cap_style="square")
+tick(f"{thin.sum()} thin buildings widened")
 write("homes", pads, [{"r": r} for r in homes["row"].to_list()], 14)
 
 # A world's name first shows at the zoom where it is the most visited one around it.

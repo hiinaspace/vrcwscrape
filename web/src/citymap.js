@@ -37,9 +37,8 @@ const text = (id, layer, layout, paint = {}, more = {}) => ({
 const map = new maplibregl.Map({
   container: "map",
   hash: true,
-  center: [0, 0],
-  zoom: 9,
-  minZoom: 7,
+  bounds: [[-0.2, -0.2], [0.2, 0.2]],
+  minZoom: 8,
   maxZoom: 19,
   attributionControl: { compact: true, customAttribution: "World data: VRChat public listings" },
   localIdeographFontFamily: '"Noto Sans CJK JP", "Hiragino Sans", "Yu Gothic", sans-serif',
@@ -68,27 +67,100 @@ const map = new maplibregl.Map({
 map.addControl(new maplibregl.NavigationControl({ showCompass: false }), "bottom-right");
 map.dragRotate.disable();
 map.touchZoomRotate.disableRotation();
+if (!location.hash) map.once("sourcedata", async () => {
+  const { bounds } = await map.getSource(source); // the tile file knows its own extent
+  if (bounds) map.fitBounds(bounds, { padding: 20, animate: false });
+});
 window.__map = map; // for the screenshot tool
 
-const card = new maplibregl.Popup({ maxWidth: "300px" });
-function show(world, at) {
-  const box = document.createElement("div");
-  const line = (tag, value) => Object.assign(box.appendChild(document.createElement(tag)), { textContent: value });
-  line("b", world.n);
-  line("small", `by ${world.a}, ${world.v.toLocaleString()} visits`);
-  box.appendChild(document.createElement("br"));
-  Object.assign(line("a", "Open in VRChat"), { href: `https://vrchat.com/home/world/${world.id}`, target: "_blank", rel: "noreferrer" });
-  card.setLngLat(at).setDOMContent(box).addTo(map);
+const base = new URL(".", new URL(DATA, location.href));
+const get = (file, init) => fetch(new URL(file, base), init);
+let loading;
+/** Names and positions of every world, fetched on the first search or click. */
+const worlds = () => (loading ??= Promise.all([
+  get("worlds.json").then((r) => r.json()),
+  get("at.f32").then((r) => r.arrayBuffer()).then((b) => new Float32Array(b)),
+]).then(([w, at]) => ({ ...w, at, find: w.n.map((n) => n.normalize("NFKC").toLowerCase()) })));
+const K = 12;
+async function nearest(row) {
+  const from = row * K * 4;
+  const r = await get("near.u32", { headers: { Range: `bytes=${from}-${from + K * 4 - 1}` } });
+  const bytes = await r.arrayBuffer();
+  return [...new Uint32Array(r.status === 206 ? bytes : bytes.slice(from, from + K * 4))];
 }
-map.on("click", (e) => {
-  const home = map.queryRenderedFeatures(e.point, { layers: ["world-names", "homes"] })[0];
-  if (!home) return;
-  const world = home.properties.id
-    ? home
-    : map.querySourceFeatures(source, { sourceLayer: "worlds", filter: ["==", ["get", "r"], home.properties.r] })[0];
-  if (world) show(world.properties, world.geometry.coordinates);
+
+const line = (parent, tag, value) => Object.assign(parent.appendChild(document.createElement(tag)), { textContent: value });
+const empty = { type: "FeatureCollection", features: [] };
+const point = (at, properties) => ({ type: "Feature", properties, geometry: { type: "Point", coordinates: at } });
+map.on("load", () => {
+  map.addSource("picked", { type: "geojson", data: empty });
+  map.addLayer({ id: "near-dots", type: "circle", source: "picked", paint: {
+    "circle-radius": ["case", ["get", "self"], 8, 6], "circle-color": ["case", ["get", "self"], "#c5221f", "#1a73e8"],
+    "circle-stroke-color": "#ffffff", "circle-stroke-width": 2 } });
+  map.addLayer({ id: "near-names", type: "symbol", source: "picked", filter: ["!", ["get", "self"]],
+    layout: { "text-font": ["Noto Sans"], "text-field": ["get", "n"], "text-size": 13, "text-anchor": "top", "text-offset": [0, 0.7], "text-max-width": 10 },
+    paint: { "text-color": "#174ea6", "text-halo-color": "#ffffff", "text-halo-width": 2 } });
 });
-for (const layer of ["homes", "world-names"]) {
+
+const card = new maplibregl.Popup({ maxWidth: "300px", offset: 10 });
+card.on("close", () => map.getSource("picked")?.setData(empty));
+let picks = 0;
+async function pick(row, fly) {
+  const turn = ++picks;
+  const [w, near] = await Promise.all([worlds(), nearest(row)]);
+  if (turn !== picks) return; // a later pick won
+  const at = (r) => [w.at[2 * r], w.at[2 * r + 1]];
+  const box = document.createElement("div");
+  line(box, "b", w.n[row]);
+  line(box, "small", `by ${w.a[row]}, ${w.v[row].toLocaleString()} visits`);
+  Object.assign(line(box, "a", "Open in VRChat"), { href: `https://vrchat.com/home/world/${w.id[row]}`, target: "_blank", rel: "noreferrer" });
+  line(box, "h2", "Most similar worlds");
+  const list = box.appendChild(document.createElement("ol"));
+  for (const r of near) line(list.appendChild(document.createElement("li")), "button", w.n[r]).onclick = () => pick(r, true);
+  Object.assign(line(box, "button", "Show them all on the map"), { className: "all" }).onclick = () => {
+    const b = new maplibregl.LngLatBounds();
+    for (const r of [row, ...near]) b.extend(at(r));
+    map.fitBounds(b, { padding: 90, maxZoom: 16 });
+  };
+  card.setLngLat(at(row)).setDOMContent(box).addTo(map);
+  map.getSource("picked").setData({ type: "FeatureCollection", features: [
+    ...near.map((r) => point(at(r), { r, n: w.n[r], self: false })), point(at(row), { r: row, n: w.n[row], self: true }) ] });
+  if (fly) map.flyTo({ center: at(row), zoom: Math.max(map.getZoom(), 16), offset: [0, 120] });
+}
+window.__pick = pick; // for the screenshot tool
+
+const clickable = ["near-dots", "near-names", "world-names", "homes"];
+map.on("click", (e) => {
+  const hit = map.queryRenderedFeatures(e.point, { layers: clickable })[0];
+  if (hit) pick(hit.properties.r, false);
+});
+for (const layer of clickable) {
   map.on("mouseenter", layer, () => (map.getCanvas().style.cursor = "pointer"));
   map.on("mouseleave", layer, () => (map.getCanvas().style.cursor = ""));
 }
+
+const form = document.querySelector("#search");
+const input = form.querySelector("input");
+const hits = document.querySelector("#hits");
+async function search() {
+  const q = input.value.normalize("NFKC").toLowerCase().trim();
+  if (!q) return hits.replaceChildren();
+  const w = await worlds();
+  if (q !== input.value.normalize("NFKC").toLowerCase().trim()) return; // typed on since
+  const found = [];
+  w.find.forEach((n, r) => { if (n.includes(q)) found.push(r); });
+  const score = (r) => w.v[r] * (w.find[r] === q ? 1e6 : w.find[r].startsWith(q) ? 10 : 1);
+  found.sort((a, b) => score(b) - score(a));
+  hits.replaceChildren(...found.slice(0, 8).map((r) => {
+    const li = document.createElement("li");
+    const b = line(li, "button", w.n[r]);
+    b.type = "button";
+    line(b, "small", ` by ${w.a[r]}`);
+    b.onclick = () => { hits.replaceChildren(); input.blur(); pick(r, true); };
+    return li;
+  }));
+  if (!found.length) line(hits, "li", "No world has that name").className = "none";
+}
+input.addEventListener("focus", worlds, { once: true });
+input.addEventListener("input", search);
+form.addEventListener("submit", async (e) => { e.preventDefault(); await search(); hits.querySelector("button")?.click(); });
