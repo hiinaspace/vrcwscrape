@@ -12,7 +12,7 @@ import numpy as np
 import shapely
 import shapely.geometry as sg
 
-from .roads import CLASSES, Net, bad_ends, chains, heading, incident, resample
+from .roads import CLASSES, Net, bad_ends, chains, corners, heading, incident, resample
 from .terrain import Terrain
 
 
@@ -66,6 +66,7 @@ def road_checks(t: Terrain, net: Net) -> dict[str, float]:
     out["three_way_share"] = deg[3] / max(j, 1)
     out["dead_ends"] = deg[1]
     motor, wet = bad_ends(net, t)
+    out["major_corners_over_60deg"] = len(corners(net, 60.0))
     out["motorway_ends_on_minor"] = len(motor)
     out["roads_ending_in_water"] = len(wet)
     sharp = 0
@@ -86,3 +87,9 @@ def road_checks(t: Terrain, net: Net) -> dict[str, float]:
     G = nx.Graph(net.ends)
     out["components"] = nx.number_connected_components(G)
     return {k: round(v, 4) if isinstance(v, float) else v for k, v in out.items()}
+
+
+def thin_blocks(blocks: np.ndarray, width: float = 30.0, length: float = 250.0):
+    """Blocks that are long strips; bundles of them read as parallel frontage roads."""
+    eff = 2 * shapely.area(blocks) / shapely.length(blocks)
+    return (eff < width) & (shapely.length(blocks) > 2 * length)

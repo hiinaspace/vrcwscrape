@@ -256,6 +256,10 @@ def collapse_short(net: Net, min_len: float) -> Net:
                 if n in (a, b):  # ease the shift in over the first few hundred metres
                     d = np.hypot(*(x - x[end]).T)
                     y += np.exp(-((d / (2 * min_len)) ** 2))[:, None] * (mid - x[end])
+            # on a short road one end's shift reaches the other: pin both, or the road
+            # comes loose from its junction
+            for end, n in ((0, net.ends[j][0]), (-1, net.ends[j][1])):
+                y[end] = mid if n in (a, b) else x[end]
             lines.append(y)
         net = build_net(lines, [c for j, c in enumerate(net.cls) if j != i], snap=1.0)
 
@@ -782,7 +786,11 @@ def finish(net: Net, t: Terrain, dangle: float = 700.0) -> Net:
         net, {"motorway": 250.0, "primary": 200.0, "secondary": 120.0, "tertiary": 90.0}
     )
     net = prune_dangles(planarize(net.lines, net.cls, snap=2.0), dangle)
-    return settle_ends(demote_stubs(net, "motorway"), t)
+    net = settle_ends(collapse_short(demote_stubs(net, "motorway"), 150.0), t)
+    for _ in range(3):  # a rounded corner may cross a neighbour, which adds a joint
+        net = round_corners(net)
+        net = prune_dangles(planarize(net.lines, net.cls, snap=2.0), 60.0)
+    return net
 
 
 def trim_ends(net: Net, cls: str, cut: float) -> Net:
@@ -899,7 +907,9 @@ def settle_ends(net: Net, t: Terrain) -> Net:
     for n in motor:
         while True:
             on = [(e, k) for e, k in inc[n] if cls[e] == "motorway"]
-            if len(on) != 1:  # reached the motorway proper, or nothing is left
+            was = [net.cls[e] for e, _ in inc[n]]
+            # stop at a real interchange, even if other spurs into it went first
+            if len(on) != 1 or "primary" in was or was.count("motorway") > 2:
                 break
             e = on[0][0]
             cls[e] = "primary"
@@ -907,3 +917,60 @@ def settle_ends(net: Net, t: Terrain) -> Net:
             n = b if n == a else a
     keep = [i for i in range(len(cls)) if i not in set(wet)]
     return build_net([net.lines[i] for i in keep], [cls[i] for i in keep])
+
+
+CORNER_M = {"motorway": 600.0, "primary": 260.0, "secondary": 140.0}
+
+
+def corners(net: Net, least: float) -> list[tuple[float, int, str, list]]:
+    """Joints where a major road carries on but turns by more than ``least`` degrees."""
+    out = []
+    for n, es in incident(net).items():
+        for c in CORNER_M:
+            s = [(e, k) for e, k in es if net.cls[e] == c]
+            if len(s) == 2 and s[0][0] != s[1][0]:
+                u, v = (heading(net.lines[e], k, 120.0) for e, k in s)
+                turn = 180 - np.degrees(np.arccos(np.clip(u @ v, -1, 1)))
+                if turn > least:
+                    out.append((float(turn), n, c, s))
+    return out
+
+
+def round_corners(net: Net, least: float = 25.0) -> Net:
+    """Carry a major road round its corner in a curve; the junction moves on to it."""
+    lines = [x.copy() for x in net.lines]
+    done = set()
+    order = {c: i for i, c in enumerate(CORNER_M)}
+    inc = incident(net)
+    for _, n, c, two in sorted(corners(net, least), key=lambda z: (order[z[2]], -z[0])):
+        if n in done:
+            continue
+        done.add(n)
+        length = [sg.LineString(lines[e]).length for e, _ in two]
+        s = min(CORNER_M[c], *(0.42 * v for v in length))
+        rest, at = [], []
+        for e, k in two:  # oriented so that the corner comes last
+            x = lines[e] if k else lines[e][::-1]
+            g = sg.LineString(x)
+            d = np.r_[0, np.cumsum(np.hypot(*np.diff(x, axis=0).T))]
+            q = np.array(g.interpolate(g.length - s).coords[0])
+            rest.append(np.vstack([x[d < g.length - s - 1e-6], q]))
+            at.append(q)
+        p = net.nodes[n]
+        w = np.linspace(0, 1, 13)[:, None]
+        curve = (1 - w) ** 2 * at[0] + 2 * w * (1 - w) * p + w**2 * at[1]
+        mid = curve[6]
+        for (e, k), r, half in zip(
+            two, rest, (curve[1:7], curve[-2:5:-1]), strict=True
+        ):
+            x = np.vstack([r, half])
+            lines[e] = x if k else x[::-1]
+        for e, k in inc[n]:
+            if (e, k) in two:
+                continue
+            x = lines[e]
+            d = np.hypot(*(x - x[-k]).T)
+            y = x + np.exp(-((d / max(s, 1.0)) ** 2))[:, None] * (mid - x[-k])
+            y[-k], y[k - 1] = mid, x[k - 1]  # the far end stays on its own junction
+            lines[e] = y
+    return build_net(lines, net.cls)

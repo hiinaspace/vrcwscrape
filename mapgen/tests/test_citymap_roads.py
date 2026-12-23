@@ -10,8 +10,11 @@ from mapgen.citymap.fill import _cut
 from mapgen.citymap.roads import (
     bad_ends,
     build_net,
+    collapse_short,
+    corners,
     demote_stubs,
     planarize,
+    round_corners,
     settle_ends,
     trim_ends,
 )
@@ -111,3 +114,50 @@ def test_motorway_spur_to_nowhere_is_demoted_and_wet_stub_dropped():
     out = settle_ends(net, t)
     assert bad_ends(out, t) == ([], [])
     assert out.cls.count("motorway") == 2 and len(out.lines) == 7
+
+
+def test_two_spurs_into_one_interchange_do_not_eat_the_through_motorway():
+    t = SimpleNamespace(land=sg.MultiPolygon([sg.box(-2000, -2000, 2000, 2000)]))
+    net = build_net(
+        [
+            _line((0, 0), (900, 0)),  # the motorway proper leaves east
+            _line((900, 0), (900, 500)),
+            _line((0, 0), (0, 500)),  # two loose ends share its interchange
+            _line((0, 0), (0, -500)),
+        ],
+        ["motorway", "primary", "motorway", "motorway"],
+    )
+    assert settle_ends(net, t).cls[0] == "motorway"
+
+
+def test_round_corner_keeps_the_junction():
+    net = build_net(
+        [
+            _line((-1000, 0), (-500, 0), (0, 0)),
+            _line((0, 0), (0, 500), (0, 1000)),
+            _line((0, 0), (300, -300), (600, -600)),
+        ],
+        ["primary", "primary", "tertiary"],
+    )
+    assert len(corners(net, 60)) == 1
+    out = round_corners(net)
+    assert corners(out, 60) == []
+    assert len(out.nodes) == 4  # still one junction and three ends
+
+
+def test_merging_junctions_keeps_short_roads_attached():
+    net = build_net(
+        [
+            _line((0, 0), (60, 0)),  # merged away
+            _line((0, 0), (0, 90), (0, 180)),  # short: both ends feel the shift
+            _line((0, 0), (-900, 0)),
+            _line((60, 0), (900, 0)),
+            _line((60, 0), (60, -900)),
+            _line((0, 180), (-900, 180)),
+            _line((0, 180), (900, 180)),
+        ],
+        ["primary"] * 7,
+    )
+    out = collapse_short(net, 100.0)
+    assert len(out.lines) == 6
+    assert len(out.nodes) == len(net.nodes) - 1

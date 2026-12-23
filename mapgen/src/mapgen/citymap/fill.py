@@ -82,15 +82,7 @@ def _cut(poly: sg.Polygon, pts: np.ndarray) -> sg.LineString | None:
             ):
                 if g.geom_type != "LineString" or g.length < 20:
                     continue
-                skew = 0.0
-                for x in g.coords:
-                    r = ring.project(sg.Point(x))
-                    a, b = (
-                        ring.interpolate(max(r - 8, 0)),
-                        ring.interpolate(min(r + 8, ring.length)),
-                    )
-                    w = np.array([b.x - a.x, b.y - a.y])
-                    skew += abs(w @ v) / (np.hypot(*w) + 1e-9)
+                skew = _skew(ring, g, v)
                 cand.append((g.length * (1 + 3.0 * skew), g))
     cand.sort(key=lambda z: z[0])
     best, line = np.inf, None
@@ -106,6 +98,77 @@ def _cut(poly: sg.Polygon, pts: np.ndarray) -> sg.LineString | None:
         if cost < best:
             best, line = cost, g
     return line
+
+
+def _samples(poly: sg.Polygon, n: int = 900) -> np.ndarray:
+    """Points spread evenly over a polygon."""
+    x0, y0, x1, y1 = poly.bounds
+    step = np.sqrt(poly.area / n)
+    gx, gy = np.meshgrid(np.arange(x0, x1, step), np.arange(y0, y1, step))
+    p = np.c_[gx.ravel(), gy.ravel()]
+    return p[shapely.contains_xy(poly, p[:, 0], p[:, 1])]
+
+
+def _skew(ring: sg.LinearRing, g: sg.LineString, v: np.ndarray) -> float:
+    """How far from square a street meets the edge at its two ends, 0 to 2."""
+    skew = 0.0
+    for x in g.coords:
+        r = ring.project(sg.Point(x))
+        a, b = (
+            ring.interpolate(max(r - 8, 0)),
+            ring.interpolate(min(r + 8, ring.length)),
+        )
+        w = np.array([b.x - a.x, b.y - a.y])
+        skew += abs(w @ v) / (np.hypot(*w) + 1e-9)
+    return skew
+
+
+def _peel(poly: sg.Polygon, pts: np.ndarray) -> sg.LineString | None:
+    """The street along the edge of town in a cell that is part town, part countryside.
+
+    Without it the block splitter halves such a cell by worlds over and over, and every
+    cut runs the length of the empty part: a bundle of parallel streets.
+    """
+    land = _samples(poly)
+    if len(land) < 50:
+        return None
+    if len(pts) > 600:
+        pts = pts[:: len(pts) // 600 + 1]
+    size = np.sqrt(poly.area)
+    cand = []
+    for a in np.radians(np.arange(0, 180, 15)):
+        u = np.array([np.cos(a), np.sin(a)])
+        v = np.array([-u[1], u[0]])
+        pl_, pw = land @ u, pts @ u
+        for q in np.quantile(pl_, np.linspace(0.06, 0.94, 23)):
+            gain = abs((pw < q).mean() - (pl_ < q).mean())
+            if gain < 0.4:
+                continue
+            o = u * q
+            for g in shapely.get_parts(
+                sg.LineString([o - 1e6 * v, o + 1e6 * v]).intersection(poly)
+            ):
+                if g.geom_type == "LineString" and g.length > 20:
+                    skew = _skew(poly.exterior, g, v)
+                    cand.append((gain - 0.25 * g.length / size - 0.2 * skew, g))
+    cand.sort(key=lambda z: -z[0])
+    for _, g in cand[:25]:  # the half-plane is only a guess in a bent cell: check it
+        parts = [
+            p
+            for p in shapely.get_parts(
+                poly.difference(g.buffer(0.5, cap_style="square"))
+            )
+            if p.area > 0.02 * poly.area
+        ]
+        if len(parts) < 2:
+            continue
+        if any(
+            shapely.contains_xy(p, pts[:, 0], pts[:, 1]).mean() - p.area / poly.area
+            > 0.4
+            for p in parts
+        ):
+            return g
+    return None
 
 
 def _meet(p: np.ndarray, u: np.ndarray, roads: list, reach: float = 45.0) -> np.ndarray:
@@ -139,9 +202,16 @@ def subdivide(t: Terrain, net: Net, xy: np.ndarray, most: int = 420) -> Net:
     new = []
     while todo:
         c, p = todo.pop()
-        if len(p) <= most or c.area < 40000:
-            continue
-        g = _cut(c, p)
+        g = _peel(c, p) if len(p) > 30 and c.area > 120000 else None
+        if (
+            g is None
+            and len(p) > 30
+            and c.area > 120000
+            and c.area < 0.7 * c.convex_hull.area
+        ):  # a bent cell: streets would run its whole length round the bend
+            g = _cut(c, _samples(c))
+        if g is None and len(p) > most and c.area >= 40000:
+            g = _cut(c, p)
         if g is None:
             continue
         a, b = (np.array(x) for x in g.coords)
@@ -162,6 +232,17 @@ def subdivide(t: Terrain, net: Net, xy: np.ndarray, most: int = 420) -> Net:
         todo += [(q, p[k == i]) for i, q in enumerate(parts)]
     out = planarize(net.lines + new, net.cls + ["tertiary"] * len(new), snap=2.0)
     return prune_dangles(out, 60.0)
+
+
+def _modest(pad: sg.Polygon, side: float = 60.0) -> sg.Polygon:
+    """Cap a building's size: one lone world in a huge block used to get all of it."""
+    side /= UNIT
+    if pad.area <= side**2:
+        return pad
+    p = pad.representative_point()
+    box = sg.box(p.x - side / 3, p.y - side / 3, p.x + side / 3, p.y + side / 3)
+    cut = [q for q in shapely.get_parts(pad.intersection(box)) if q.area > 0]
+    return max(cut, key=lambda q: q.area)
 
 
 def _fill_cell(job) -> dict:
@@ -222,7 +303,7 @@ def _fill_cell(job) -> dict:
         dict(
             row=int(q.world_id) if q.world_id else -1,
             lot=back(q.lot),
-            pad=back(q.footprint),
+            pad=back(_modest(q.footprint) if q.kind == "lot" else q.footprint),
             kind=q.kind,
         )
         for q in out["lots"]
