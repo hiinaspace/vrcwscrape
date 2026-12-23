@@ -782,7 +782,7 @@ def finish(net: Net, t: Terrain, dangle: float = 700.0) -> Net:
         net, {"motorway": 250.0, "primary": 200.0, "secondary": 120.0, "tertiary": 90.0}
     )
     net = prune_dangles(planarize(net.lines, net.cls, snap=2.0), dangle)
-    return demote_stubs(net, "motorway")
+    return settle_ends(demote_stubs(net, "motorway"), t)
 
 
 def trim_ends(net: Net, cls: str, cut: float) -> Net:
@@ -873,3 +873,37 @@ def join_components(net: Net, min_len: float = 2500.0) -> Net:
         [net.cls[i] for i in keep] + ["primary"] * len(extra),
         snap=2.0,
     )
+
+
+def bad_ends(net: Net, t: Terrain) -> tuple[list[int], list[int]]:
+    """Nodes where a motorway runs out on nothing or a minor road, and edges with an
+    end in open water."""
+    inc = incident(net)
+    motor = []
+    for n, es in inc.items():
+        cs = [net.cls[e] for e, _ in es]
+        if cs.count("motorway") == 1 and "primary" not in cs:
+            motor.append(n)
+    land = t.land.buffer(30.0)  # streets may overshoot the shore by a few metres
+    dry = shapely.contains_xy(land, net.nodes[:, 0], net.nodes[:, 1])
+    wet = [e for e, ab in enumerate(net.ends) if not all(dry[k] for k in ab)]
+    return motor, wet
+
+
+def settle_ends(net: Net, t: Terrain) -> Net:
+    """A motorway spur that leads to no main road is a main road itself, and a bridge
+    that never lands is dropped. No other line moves, so a finished fill stays valid."""
+    cls = list(net.cls)
+    motor, wet = bad_ends(net, t)
+    inc = incident(net)
+    for n in motor:
+        while True:
+            on = [(e, k) for e, k in inc[n] if cls[e] == "motorway"]
+            if len(on) != 1:  # reached the motorway proper, or nothing is left
+                break
+            e = on[0][0]
+            cls[e] = "primary"
+            a, b = net.ends[e]
+            n = b if n == a else a
+    keep = [i for i in range(len(cls)) if i not in set(wet)]
+    return build_net([net.lines[i] for i in keep], [cls[i] for i in keep])

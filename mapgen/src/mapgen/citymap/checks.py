@@ -12,7 +12,7 @@ import numpy as np
 import shapely
 import shapely.geometry as sg
 
-from .roads import CLASSES, Net, chains, heading, incident, resample
+from .roads import CLASSES, Net, bad_ends, chains, heading, incident, resample
 from .terrain import Terrain
 
 
@@ -65,6 +65,9 @@ def road_checks(t: Terrain, net: Net) -> dict[str, float]:
     out["junctions"] = j
     out["three_way_share"] = deg[3] / max(j, 1)
     out["dead_ends"] = deg[1]
+    motor, wet = bad_ends(net, t)
+    out["motorway_ends_on_minor"] = len(motor)
+    out["roads_ending_in_water"] = len(wet)
     sharp = 0
     for es in inc.values():
         h = [heading(net.lines[e], k, 60) for e, k in es]

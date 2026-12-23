@@ -1,11 +1,20 @@
 """Regressions for the road graph: each of these broke a real map once."""
 
+from types import SimpleNamespace
+
 import numpy as np
 import shapely
 import shapely.geometry as sg
 
 from mapgen.citymap.fill import _cut
-from mapgen.citymap.roads import demote_stubs, planarize, trim_ends
+from mapgen.citymap.roads import (
+    bad_ends,
+    build_net,
+    demote_stubs,
+    planarize,
+    settle_ends,
+    trim_ends,
+)
 
 
 def _line(*p):
@@ -80,3 +89,25 @@ def test_short_motorway_stub_takes_the_class_of_its_road():
     out = demote_stubs(net, "motorway")
     assert out.cls.count("motorway") == 2
     assert out.cls.count("primary") == 2
+
+
+def test_motorway_spur_to_nowhere_is_demoted_and_wet_stub_dropped():
+    t = SimpleNamespace(land=sg.MultiPolygon([sg.box(-1000, -1000, 1000, 1000)]))
+    net = build_net(
+        [
+            _line((-900, 0), (0, 0)),  # through motorway, west and east
+            _line((0, 0), (900, 0)),
+            _line((0, 0), (0, 500)),  # spur in two pieces that ends in a field
+            _line((0, 500), (0, 800)),
+            _line((-900, 0), (-900, 500)),  # main roads at both through ends
+            _line((900, 0), (900, 500)),
+            _line((900, 500), (1500, 500)),  # bridge that never lands
+            _line((-900, 500), (-1015, 500)),  # street that just overshoots the shore
+        ],
+        ["motorway"] * 4 + ["primary"] * 4,
+    )
+    motor, wet = bad_ends(net, t)
+    assert (len(motor), len(wet)) == (1, 1)
+    out = settle_ends(net, t)
+    assert bad_ends(out, t) == ([], [])
+    assert out.cls.count("motorway") == 2 and len(out.lines) == 7
