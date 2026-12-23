@@ -604,6 +604,8 @@ export default function WorldMap({
     if (import.meta.env.DEV) {
       window.__vs = viewState;
       window.__baseZoom = baseZoom.current;
+      window.__setView = (target, zoomOffset) =>
+        setViewState((vs) => ({ ...vs, target: [...target, 0], zoom: baseZoom.current + zoomOffset, transitionDuration: 0 }));
     }
   }, [viewState]);
 

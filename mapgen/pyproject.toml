@@ -21,6 +21,8 @@ dependencies = [
     "shapely>=2.0",
     "trimesh>=4.12.2",
     "mapbox-earcut>=2.0.0",
+    "sknw>=0.15",
+    "matplotlib>=3.10.9",
 ]
 
 [project.optional-dependencies]

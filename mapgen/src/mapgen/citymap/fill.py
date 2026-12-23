@@ -1,0 +1,267 @@
+"""Streets, districts and lots inside the cells of the regional road graph.
+
+Each cell is independent, so this is a plain process pool over cells. The Chen generator
+works in units of ``UNIT`` metres, as it did for the July maps.
+"""
+
+from __future__ import annotations
+
+import time
+from concurrent.futures import ProcessPoolExecutor
+
+import numpy as np
+import polars as pl
+import shapely
+import shapely.affinity as sa
+import shapely.geometry as sg
+from shapely.strtree import STRtree
+
+from mapgen import r1_lots
+from mapgen.chen_field import RasterDensityField
+from mapgen.chen_generate import (
+    BoundarySpec,
+    StreetConfig,
+    generate_layout_for_boundary,
+)
+from mapgen.r1_seam import REGIONAL_SPLIT_WEIGHTS
+
+from .roads import Net, planarize, prune_dangles
+from .terrain import Terrain
+
+UNIT = 25.0
+HALF_WIDTH_M = {"motorway": 15.0, "primary": 10.0, "secondary": 8.0, "tertiary": 6.0}
+
+
+def cells(t: Terrain, net: Net) -> list[sg.Polygon]:
+    """Faces of the road graph and the coast, minus the road surface itself."""
+    lines = [sg.LineString(x) for x in net.lines]
+    coast = [r for p in t.land.geoms for r in (p.exterior, *p.interiors)]
+    noded = shapely.node(
+        shapely.multilinestrings([sg.LineString(g.coords) for g in lines + coast])
+    )
+    faces = shapely.get_parts(shapely.polygonize([noded]))
+    inside = shapely.contains(t.land, shapely.point_on_surface(faces))
+    road = shapely.union_all(
+        [
+            g.buffer(HALF_WIDTH_M[c], cap_style="flat")
+            for g, c in zip(lines, net.cls, strict=True)
+        ]
+    )
+    shapely.prepare(road)
+    out = []
+    for f in faces[inside]:
+        for p in shapely.get_parts(shapely.make_valid(f.difference(road))):
+            if p.geom_type == "Polygon" and p.area > 1500:
+                out.append(sg.Polygon(p.exterior).simplify(2.0))
+    return out
+
+
+def _cut(poly: sg.Polygon, pts: np.ndarray) -> sg.LineString | None:
+    """The cross street that best halves the worlds of a cell: short, balanced,
+    square to its ends.
+
+    Balance is measured on the real pieces: in a bent cell a chord on the median line
+    may
+    only slice off a corner.
+    """
+    if len(pts) > 500:
+        pts = pts[:: len(pts) // 500 + 1]
+    c = shapely.get_coordinates(poly.minimum_rotated_rectangle)
+    e = np.diff(c[:3], axis=0)
+    long = e[np.argmax(np.hypot(*e.T))]
+    base = np.arctan2(long[1], long[0])
+    ring = poly.exterior
+    cand = []
+    for da in np.radians([0, -15, 15, -30, 30, 60, -60, 90]):
+        u = np.array([np.cos(base + da), np.sin(base + da)])
+        v = np.array([-u[1], u[0]])
+        for q in np.quantile(pts @ u, [0.5, 0.42, 0.58, 0.34, 0.66, 0.2, 0.8]):
+            o = u * q + v * np.median(pts @ v)
+            for g in shapely.get_parts(
+                sg.LineString([o - 1e5 * v, o + 1e5 * v]).intersection(poly)
+            ):
+                if g.geom_type != "LineString" or g.length < 20:
+                    continue
+                skew = 0.0
+                for x in g.coords:
+                    r = ring.project(sg.Point(x))
+                    a, b = (
+                        ring.interpolate(max(r - 8, 0)),
+                        ring.interpolate(min(r + 8, ring.length)),
+                    )
+                    w = np.array([b.x - a.x, b.y - a.y])
+                    skew += abs(w @ v) / (np.hypot(*w) + 1e-9)
+                cand.append((g.length * (1 + 3.0 * skew), g))
+    cand.sort(key=lambda z: z[0])
+    best, line = np.inf, None
+    for cost, g in cand:
+        if cost >= best:
+            break
+        parts = shapely.get_parts(poly.difference(g.buffer(0.5, cap_style="square")))
+        share = max(shapely.contains_xy(q, pts[:, 0], pts[:, 1]).mean() for q in parts)
+        bal = 1 - share
+        if bal < 0.12:
+            continue
+        cost *= 1 + 2.5 * (0.5 - min(bal, 0.5))
+        if cost < best:
+            best, line = cost, g
+    return line
+
+
+def _meet(p: np.ndarray, u: np.ndarray, roads: list, reach: float = 45.0) -> np.ndarray:
+    """Carry the end of a street on to the centre line it runs into; end at a shore."""
+    ray = sg.LineString([p - 1.0 * u, p + reach * u])
+    hits = [
+        shapely.get_coordinates(r.intersection(ray)) for r in roads if r.intersects(ray)
+    ]
+    if not hits:
+        return p + 3 * u  # touch the shore, or the block stays open
+    h = np.vstack(hits)
+    h = h[np.argmin((h - p) @ u)]
+    return h + 1.0 * u  # overshoot a little so that noding always finds the crossing
+
+
+def subdivide(t: Terrain, net: Net, xy: np.ndarray, most: int = 420) -> Net:
+    """Add cross streets until no cell holds more than ``most`` worlds.
+
+    Dead ends do not close a face, so arterials alone can leave cells of ten thousand
+    worlds.
+    Every cut ends on the cell's edge, so it always closes and meets the road as a T.
+    """
+    cs = cells(t, net)
+    near = STRtree(cs).query_nearest(shapely.points(xy), all_matches=False)
+    who = np.zeros(len(xy), int)
+    who[near[0]] = near[1]
+    order = np.argsort(who, kind="stable")
+    at = np.searchsorted(who[order], np.arange(len(cs) + 1))
+    tree = STRtree([sg.LineString(x) for x in net.lines])
+    todo = [(c, xy[order[at[i] : at[i + 1]]]) for i, c in enumerate(cs)]
+    new = []
+    while todo:
+        c, p = todo.pop()
+        if len(p) <= most or c.area < 40000:
+            continue
+        g = _cut(c, p)
+        if g is None:
+            continue
+        a, b = (np.array(x) for x in g.coords)
+        w = HALF_WIDTH_M["tertiary"]
+        parts = [
+            q
+            for q in shapely.get_parts(c.difference(g.buffer(w, cap_style="square")))
+            if q.area > 1500
+        ]
+        if len(parts) < 2:
+            continue
+        u = (b - a) / np.hypot(*(b - a))
+        roads = tree.geometries[tree.query(g.buffer(60))].tolist() + [
+            sg.LineString(x) for x in new
+        ]
+        new.append(np.array([_meet(a, -u, roads), _meet(b, u, roads)]))
+        k = np.argmin([shapely.distance(q, shapely.points(p)) for q in parts], axis=0)
+        todo += [(q, p[k == i]) for i, q in enumerate(parts)]
+    out = planarize(net.lines + new, net.cls + ["tertiary"] * len(new), snap=2.0)
+    return prune_dangles(out, 60.0)
+
+
+def _fill_cell(job) -> dict:
+    i, cell, ox, oy, dens, x0, y0, dc, pts, mass = job
+    t0 = time.time()
+    poly = sa.scale(sa.translate(cell, -ox, -oy), 1 / UNIT, 1 / UNIT, origin=(0, 0))
+    field = RasterDensityField(
+        density=dens, x0=(x0 - ox) / UNIT, y0=(y0 - oy) / UNIT, cell=dc / UNIT
+    )
+    out = {"i": i, "streets": [], "districts": [poly], "lots": [], "err": None}
+    if len(pts) > 1.6 * mass:
+        for seed in (7, 11):
+            try:
+                g = generate_layout_for_boundary(
+                    BoundarySpec("cell", poly),
+                    min_parcel_area=min(8.0, poly.area / 12),
+                    seed=seed,
+                    split_weights=REGIONAL_SPLIT_WEIGHTS,
+                    density_field=field,
+                    max_parcel_mass=mass,
+                    street_config=StreetConfig(avoid_cul_de_sacs=True),
+                )
+                out["districts"] = [p.geom for p in g.layout.mesh.parcels.values()]
+                out["err"] = None
+                break
+            # a failed cell stays one district and is counted
+            except Exception as e:  # noqa: BLE001
+                out["err"] = f"{type(e).__name__}: {e}"
+    ds = out["districts"]
+    if len(pts):
+        P = shapely.points((pts[:, 0] - ox) / UNIT, (pts[:, 1] - oy) / UNIT)
+        near = STRtree(ds).query_nearest(P, all_matches=False)
+        who = np.zeros(len(pts), int)
+        who[near[0]] = near[1]
+        for d, dp in enumerate(ds):
+            m = np.flatnonzero(who == d)
+            if not len(m):
+                continue
+            f = pl.DataFrame(
+                {
+                    "world_id": [str(int(v)) for v in pts[m, 2]],
+                    "x": (pts[m, 0] - ox) / UNIT,
+                    "y": (pts[m, 1] - oy) / UNIT,
+                    "visits": pts[m, 3].astype(int),
+                    "assigned": ["direct"] * len(m),
+                }
+            )
+            try:
+                out["lots"] += r1_lots.build_lots(dp, d, f, meters_per_unit=UNIT)
+            except Exception as e:  # noqa: BLE001
+                out["err"] = f"lots {type(e).__name__}: {e}"
+
+    def back(g):
+        return sa.translate(sa.scale(g, UNIT, UNIT, origin=(0, 0)), ox, oy)
+
+    out["districts"] = [back(g) for g in ds]
+    out["lots"] = [
+        dict(
+            row=int(q.world_id) if q.world_id else -1,
+            lot=back(q.lot),
+            pad=back(q.footprint),
+            kind=q.kind,
+        )
+        for q in out["lots"]
+    ]
+    out["s"] = time.time() - t0
+    return out
+
+
+def fill(
+    t: Terrain,
+    cs: list[sg.Polygon],
+    xy: np.ndarray,
+    visits: np.ndarray,
+    *,
+    mass: float = 18.0,
+    workers: int = 8,
+):
+    """Run every cell; worlds outside all cells join the nearest one."""
+    tree = STRtree(cs)
+    near = tree.query_nearest(shapely.points(xy), all_matches=False)
+    who = np.zeros(len(xy), int)
+    who[near[0]] = near[1]
+    order = np.argsort(who, kind="stable")
+    cut = np.searchsorted(who[order], np.arange(len(cs) + 1))
+    jobs = []
+    for i, c in enumerate(cs):
+        m = order[cut[i] : cut[i + 1]]
+        b = c.bounds
+        lo = np.maximum(((np.array(b[:2]) - t.origin) / t.cell).astype(int) - 1, 0)
+        hi = ((np.array(b[2:]) - t.origin) / t.cell).astype(int) + 3
+        # per-unit^2 density on a finer grid, so small cells still get a usable mass
+        d = (
+            np.kron(t.fine[lo[1] : hi[1], lo[0] : hi[0]], np.ones((3, 3), np.float32))
+            * UNIT**2
+        )
+        x0, y0 = t.origin + (lo - 0.5) * t.cell
+        jobs.append(
+            (i, c, b[0], b[1], d, x0, y0, t.cell / 3, np.c_[xy[m], m, visits[m]], mass)
+        )
+    jobs.sort(key=lambda j: -len(j[8]))
+    with ProcessPoolExecutor(workers) as ex:
+        return list(ex.map(_fill_cell, jobs, chunksize=1))
