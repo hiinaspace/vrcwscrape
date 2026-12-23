@@ -34,7 +34,9 @@ for (const [kind, viewport] of [["desktop", { width: 1440, height: 900 }], ["pho
   await page.click(".maplibregl-popup-close-button");
   const want = await page.evaluate(async () => {
     const m = window.__map; m.jumpTo({ zoom: 17.5 }); await new Promise((r) => m.once("idle", r));
-    const h = m.queryRenderedFeatures({ layers: ["homes"] }).find((f) => { const p = m.project(f.geometry.coordinates[0][0]); return p.x > 60 && p.x < innerWidth - 60 && p.y > 300 && p.y < innerHeight - 100; });
+    // aim well inside a building: its middle and 3 px either side must all be the same world
+    const mid = (f) => { const c = f.geometry.coordinates[0]; const p = m.project([(c[0][0] + c[2][0]) / 2, (c[0][1] + c[2][1]) / 2]); return [-3, 0, 3].map((d) => [p.x + d, p.y + d]); };
+    const h = m.queryRenderedFeatures({ layers: ["homes"] }).find((f) => { const p = m.project(f.geometry.coordinates[0][0]); return p.x > 60 && p.x < innerWidth - 60 && p.y > 300 && p.y < innerHeight - 100 && mid(f).every((q) => m.queryRenderedFeatures(q, { layers: ["world-names", "homes"] })[0]?.properties.r === f.properties.r); });
     const c = h.geometry.coordinates[0]; const p = m.project([(c[0][0] + c[2][0]) / 2, (c[0][1] + c[2][1]) / 2]);
     const top = m.queryRenderedFeatures(p, { layers: ["world-names", "homes"] })[0];
     const d = await (await fetch("/citymap/worlds.json")).json();

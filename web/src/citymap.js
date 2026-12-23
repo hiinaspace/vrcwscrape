@@ -131,7 +131,10 @@ window.__pick = pick; // for the screenshot tool
 
 const clickable = ["near-dots", "near-names", "world-names", "homes"];
 map.on("click", (e) => {
-  const hit = map.queryRenderedFeatures(e.point, { layers: clickable })[0];
+  const { x, y } = e.point;
+  const near = matchMedia("(pointer: coarse)").matches ? 12 : 4; // forgive a near miss
+  const hit = map.queryRenderedFeatures(e.point, { layers: clickable })[0]
+    ?? map.queryRenderedFeatures([[x - near, y - near], [x + near, y + near]], { layers: clickable })[0];
   if (hit) pick(hit.properties.r, false);
 });
 for (const layer of clickable) {
