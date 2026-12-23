@@ -67,7 +67,7 @@ def build_terrain(
     fine_m: float = 90.0,
     broad_m: float = 330.0,
     water_quantile: float = 0.012,
-    min_island_worlds: int = 40,
+    min_island_worlds: int = 5,
     hinterland_m: float = 0.0,
 ) -> Terrain:
     """Rasterise points and cut land where the town-scale density is not negligible."""
@@ -149,7 +149,7 @@ def compact_islands(
             coo_matrix((np.ones(len(pr)), pr.T), shape=(len(xy),) * 2), directed=False
         )
     size = np.bincount(lab)
-    big = np.flatnonzero(size >= 150)
+    big = np.flatnonzero(size >= 5)  # smaller groups slide in on their own too
     # stragglers travel with the nearest big cluster
     core = np.isin(lab, big)
     _, nn = KDTree(xy[core]).query(xy)

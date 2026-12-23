@@ -29,7 +29,7 @@ from .roads import Net, planarize, prune_dangles
 from .terrain import Terrain
 
 UNIT = 25.0
-HALF_WIDTH_M = {"motorway": 15.0, "primary": 10.0, "secondary": 8.0, "tertiary": 6.0}
+HALF_WIDTH_M = {"motorway": 30.0, "primary": 10.0, "secondary": 8.0, "tertiary": 6.0}
 
 
 def cells(t: Terrain, net: Net) -> list[sg.Polygon]:
@@ -259,8 +259,11 @@ def fill(
             * UNIT**2
         )
         x0, y0 = t.origin + (lo - 0.5) * t.cell
+        # countryside gets smaller blocks, or its few streets lie far from most worlds
+        sparse = len(m) / (c.area / 1e6) < 250
+        per = min(mass, 8.0) if sparse else mass
         jobs.append(
-            (i, c, b[0], b[1], d, x0, y0, t.cell / 3, np.c_[xy[m], m, visits[m]], mass)
+            (i, c, b[0], b[1], d, x0, y0, t.cell / 3, np.c_[xy[m], m, visits[m]], per)
         )
     jobs.sort(key=lambda j: -len(j[8]))
     with ProcessPoolExecutor(workers) as ex:
