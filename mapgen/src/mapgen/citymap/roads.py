@@ -781,7 +781,8 @@ def finish(net: Net, t: Terrain, dangle: float = 700.0) -> Net:
     net = relax(
         net, {"motorway": 250.0, "primary": 200.0, "secondary": 120.0, "tertiary": 90.0}
     )
-    return prune_dangles(planarize(net.lines, net.cls, snap=2.0), dangle)
+    net = prune_dangles(planarize(net.lines, net.cls, snap=2.0), dangle)
+    return demote_stubs(net, "motorway")
 
 
 def trim_ends(net: Net, cls: str, cut: float) -> Net:
@@ -801,6 +802,26 @@ def trim_ends(net: Net, cls: str, cut: float) -> Net:
 
 def _nearest_link(a, b) -> np.ndarray:
     return shapely.get_coordinates(shapely.shortest_line(a, b))
+
+
+def demote_stubs(net: Net, cls: str, longest: float = 400.0) -> Net:
+    """Give a short dead-end piece of one class the class of the road it runs into."""
+    kinds = list(net.cls)
+    deg = np.zeros(len(net.nodes), int)
+    for k, (a, b) in zip(net.cls, net.ends, strict=True):
+        if k == cls:
+            deg[a] += 1
+            deg[b] += 1
+    inc = incident(net)
+    for i, (a, b) in enumerate(net.ends):
+        if kinds[i] != cls or min(deg[a], deg[b]) > 1:
+            continue
+        if sg.LineString(net.lines[i]).length > longest:
+            continue
+        tip = a if deg[a] == 1 else b
+        other = [net.cls[j] for j, _ in inc[tip] if j != i and net.cls[j] != cls]
+        kinds[i] = min(other, key=CLASSES.index, default="tertiary")
+    return Net(net.lines, kinds, net.ends, net.nodes)
 
 
 def join_ends(net: Net, cls: str, reach: float) -> Net:

@@ -5,7 +5,7 @@ import shapely
 import shapely.geometry as sg
 
 from mapgen.citymap.fill import _cut
-from mapgen.citymap.roads import planarize, trim_ends
+from mapgen.citymap.roads import demote_stubs, planarize, trim_ends
 
 
 def _line(*p):
@@ -66,3 +66,17 @@ def test_cut_balances_real_pieces_not_the_infinite_line():
     parts = shapely.get_parts(ell.difference(g.buffer(0.5, cap_style="square")))
     share = max(shapely.contains_xy(q, p[:, 0], p[:, 1]).mean() for q in parts)
     assert share < 0.8
+
+
+def test_short_motorway_stub_takes_the_class_of_its_road():
+    net = planarize(
+        [
+            _line((-5000, 0), (5000, 0)),
+            _line((0, 0), (0, 90)),
+            _line((0, 90), (0, 3000)),
+        ],
+        ["motorway", "motorway", "primary"],
+    )
+    out = demote_stubs(net, "motorway")
+    assert out.cls.count("motorway") == 2
+    assert out.cls.count("primary") == 2
