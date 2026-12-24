@@ -344,7 +344,7 @@ Desktop >= 1024 px: detail panel is a sticky third column; 761-1023 px: right dr
 ### Map view (beta, branch claude/search-map)
 * `view=map` in the URL shows the city map with the same search, filters and detail panel; the hash is the map's position (`#zoom/lat/lng`), map view only.
   `web/src/citymap.ts` (MapLibre + PMTiles) is a lazy chunk: the list view loads none of it, only `map/map.json` (330 B).
-* Data: `dist/map/{map.json,city.pmtiles,at.bin}` from mapgen `citymap_tiles.py ... <world_order.parquet> <data version>` (branch claude/city-map), copied by
+* Data: `dist/map/{map.json,city.bin,at.bin}` from mapgen `citymap_tiles.py ... <world_order.parquet> <data version>` (branch claude/city-map), copied by
   `MAP=<dir> build.sh`. Worlds are numbered by search index, so names, similar worlds and details come from the index. `map.json` names the data version it
   belongs to: with any other version, or no map, the List/Map switch is not shown. So a weekly refresh without a map build only loses the map.
 * Search hits are dots (first 5,000 in sort order), names for the rows shown in the sidebar. Worlds at the same position share a building.

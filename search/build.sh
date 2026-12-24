@@ -6,7 +6,7 @@
 #      REUSE_DATA=<old dist/data> copies sim/ and sem/ from a previous build with the identical world order (skips the 8 min neighbour job).
 #      HISTORY=<dir with uploads/metrics/summary.parquet>: round-6 history shards (data/hist/) + last_upload/uploads_90d core columns (build/build_history.py).
 #      THUMB_STATE=<dir> [THUMB_NEW=<new.parquet>]: incremental thumbnail packs (build/pack_thumbs.py --state; weekly refresh) instead of THUMBS.
-#      MAP=<dir with map.json, city.pmtiles, at.bin>: the city map (mapgen citymap_tiles.py, same world order); without it the page has no map button.
+#      MAP=<dir with map.json, city.bin, at.bin>: the city map (mapgen citymap_tiles.py, same world order); without it the page has no map button.
 #      FINALIZE_ARGS="--asof ISO --commit HASH": passed to deploy/finalize.py (data-as-of = Dolt commit time).
 #      BUILD_VENV=<dir>: uv project environment for build/ (the refresh job keeps it on the state volume).
 # usage: search/build.sh <worlds.parquet> [embeddings.npy ids.parquet]  ->  search/dist/ (static site)
@@ -43,7 +43,7 @@ fi
 wait $WEB
 mv "$WORK/data" "$DIST/data"
 [ ! -d "$WORK/thumbs" ] || mv "$WORK/thumbs" "$DIST/thumbs"
-[ -z "${MAP:-}" ] || { rm -rf "$DIST/map"; mkdir "$DIST/map"; cp "$MAP"/{map.json,city.pmtiles,at.bin} "$DIST/map/"; }
+[ -z "${MAP:-}" ] || { rm -rf "$DIST/map"; mkdir "$DIST/map"; cp "$MAP"/{map.json,city.bin,at.bin} "$DIST/map/"; }
 [ -z "${PUBLISH_PQ:-}" ] || uv run --project "$HERE/build" python "$HERE/deploy/finalize.py" "$DIST" "$PUBLISH_PQ" ${FINALIZE_ARGS:-}
 T1=$(date +%s)
 echo "build done in $((T1-T0))s -> $DIST"

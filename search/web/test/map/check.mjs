@@ -13,7 +13,7 @@ for (const [kind, viewport] of [["desktop", { width: 1440, height: 900 }], ["pho
   const still = () => page.evaluate(() => new Promise((r) => { const m = window.__map; m.loaded() && !m.isMoving() ? r() : m.once("idle", () => r()); }));
   const shot = async (n) => { await still(); await page.waitForTimeout(350); await page.screenshot({ path: `${out}/${kind}-${n}.png` }); };
   let mapFiles = 0;
-  page.on("request", (r) => { if (/citymap|pmtiles|at\.bin|maplibre/.test(r.url())) mapFiles++; });
+  page.on("request", (r) => { if (/citymap|map\/city|at\.bin|maplibre/.test(r.url())) mapFiles++; });
   await page.goto(base);
   await page.evaluate(() => window.vrcwSearchReady);
   check(`${kind} list view loads no map code`, mapFiles === 0, `${mapFiles} requests`);
