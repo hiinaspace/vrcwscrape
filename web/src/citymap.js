@@ -51,12 +51,13 @@ const map = new maplibregl.Map({
       fill("urban", "#e9e6df"),
       fill("core", "#dedad2"),
       fill("parks", "#cbe6c3"),
-      fill("homes", "#cfcac0", { "fill-outline-color": "#b9b3a7" }),
+      fill("homes", ["interpolate", ["linear"], ["coalesce", ["get", "w"], 1], 1, "#cfcac0", 2, "#bdb5a8", 10, "#9a8f80", 40, "#7d7264"], { "fill-outline-color": "#b9b3a7" }),
       { id: "streets-case", type: "line", source, "source-layer": "streets", minzoom: 13, paint: { "line-color": "#d3cec3", "line-width": wider(metres(8, [[12, 0.3], [13, 0.8]])) } },
       { id: "streets", type: "line", source, "source-layer": "streets", layout: { "line-cap": "round" }, paint: { "line-color": "#ffffff", "line-width": metres(8, [[12, 0.3], [13, 0.8]]) } },
       ...ROADS.map(([c, line, , m, low]) => road(c, "case", line, wider(metres(m, low)))),
       ...ROADS.map(([c, , face, m, low]) => road(c, "face", face, metres(m, low))),
       text("world-names", "worlds", { "text-size": ["interpolate", ["linear"], ["zoom"], 12, 10.5, 17, 14], "text-max-width": 9 }, {}, { minzoom: 12.5 }),
+      text("tower-counts", "towers", { "text-field": ["concat", ["get", "w"], " worlds"], "text-size": 11, "text-offset": [0, 1.3] }, { "text-color": "#6b5d4c" }, { minzoom: 15.5, filter: ["any", [">=", ["get", "w"], 5], [">=", ["zoom"], 17.5]] }),
       text("place-names", "places", {
         "text-size": ["interpolate", ["linear"], ["zoom"], 8, ["case", ["<", ["get", "k"], 10], 14, 11], 13, ["case", ["<", ["get", "k"], 10], 24, 19]],
         "text-letter-spacing": 0.02,
@@ -112,14 +113,20 @@ map.on("load", () => {
 const card = new maplibregl.Popup({ maxWidth: "300px", offset: 10 });
 card.on("close", () => map.getSource("picked")?.setData(empty));
 let picks = 0;
-async function pick(row, fly) {
+async function pick(row, fly, all) {
   const turn = ++picks;
-  const [me, near] = await Promise.all([world(row), nearest(row).then((l) => Promise.all(l.map(world)))]);
+  const others = (all ?? []).filter((r) => r !== row).slice(0, 60);
+  const [me, near, here] = await Promise.all([world(row), nearest(row).then((l) => Promise.all(l.map(world))), Promise.all(others.map(world))]);
   if (turn !== picks) return; // a later pick won
   const box = document.createElement("div");
   line(box, "b", me.n);
   line(box, "small", `by ${me.a}, ${me.v.toLocaleString()} visits`);
   Object.assign(line(box, "a", "Open in VRChat"), { href: `https://vrchat.com/home/world/${me.id}`, target: "_blank", rel: "noreferrer" });
+  if (here.length) {
+    line(box, "h2", `Also in this building (${all.length - 1})`);
+    const l = box.appendChild(document.createElement("ol"));
+    for (const w of here) line(l.appendChild(document.createElement("li")), "button", w.n).onclick = () => pick(w.row, false, all);
+  }
   line(box, "h2", "Most similar worlds");
   const list = box.appendChild(document.createElement("ol"));
   for (const w of near) line(list.appendChild(document.createElement("li")), "button", w.n).onclick = () => pick(w.row, true);
@@ -135,13 +142,16 @@ async function pick(row, fly) {
 }
 window.__pick = pick; // for the screenshot tool
 
-const clickable = ["near-dots", "near-names", "world-names", "homes"];
+const clickable = ["near-dots", "near-names", "world-names", "tower-counts", "homes"];
 map.on("click", (e) => {
   const { x, y } = e.point;
   const near = matchMedia("(pointer: coarse)").matches ? 12 : 4; // forgive a near miss
   const hit = map.queryRenderedFeatures(e.point, { layers: clickable })[0]
     ?? map.queryRenderedFeatures([[x - near, y - near], [x + near, y + near]], { layers: clickable })[0];
-  if (hit) pick(hit.properties.r, false);
+  if (!hit) return;
+  // a name or a count stands for its building, which knows everyone inside
+  const home = map.queryRenderedFeatures({ layers: ["homes"] }).find((f) => f.properties.r === hit.properties.r && f.properties.all);
+  pick(hit.properties.r, false, home && JSON.parse(home.properties.all));
 });
 for (const layer of clickable) {
   map.on("mouseenter", layer, () => (map.getCanvas().style.cursor = "pointer"));

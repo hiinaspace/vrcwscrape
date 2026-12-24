@@ -90,14 +90,37 @@ write("parks", g, [{}] * len(g), 12)
 
 homes = lots.filter((pl.col("kind") == "lot") & (pl.col("row") >= 0))
 d = pl.read_parquet(worlds, columns=["world_id", "name", "visits", "author_name"])
+# worlds that share a building have the same footprint; the most visited one names it
+homes = (
+    homes.with_columns(v=d["visits"].fill_null(0).gather(homes["row"]))
+    .sort("v", descending=True, maintain_order=True)
+    .group_by("pad", maintain_order=True)
+    .agg(pl.col("row").first(), pl.col("lot").first(), pl.col("row").alias("all"))
+)
 d = d[homes["row"].to_numpy()]
 pads = shapely.from_wkb(homes["pad"])
+crowd = homes["all"].list.len().to_numpy()
+big = np.flatnonzero(crowd > 1)  # a shared building fills its lot
+grown = shapely.buffer(shapely.from_wkb(homes["lot"][big]), -1.5)
+fits = shapely.area(grown) < 60.0**2
+pads[big[fits]] = shapely.union(pads[big[fits]], grown[fits])
+tick(f"{len(big)} shared buildings, the biggest holds {crowd.max()}")
 # slivers vanish when a tile rounds its coordinates; give every world a visible building
 b = shapely.bounds(pads)
 thin = np.minimum(b[:, 2] - b[:, 0], b[:, 3] - b[:, 1]) < 3.0
 pads[thin] = shapely.buffer(shapely.centroid(pads[thin]), 2.5, cap_style="square")
 tick(f"{thin.sum()} thin buildings widened")
-write("homes", pads, [{"r": r} for r in homes["row"].to_list()], 14)
+tower = [
+    {"r": r, "w": len(q), "all": json.dumps(q)} if len(q) > 1 else {"r": r}
+    for r, q in zip(homes["row"].to_list(), homes["all"].to_list(), strict=True)
+]
+write("homes", pads, tower, 14)
+write(
+    "towers",
+    shapely.point_on_surface(pads[big]),
+    [{k: v for k, v in tower[i].items() if k != "all"} for i in big],
+    14,
+)
 
 # A world's name first shows at the zoom where it is the most visited one around it.
 at = shapely.get_coordinates(shapely.centroid(pads))

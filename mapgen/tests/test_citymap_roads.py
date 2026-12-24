@@ -22,6 +22,7 @@ from mapgen.citymap.roads import (
     tie_loose_ends,
     trim_ends,
 )
+from mapgen.citymap.settle import settle
 from mapgen.citymap.shapes import triangular
 from mapgen.citymap.terrain import Terrain
 
@@ -283,3 +284,11 @@ def test_spare_lots_are_laid_beside_worlds_and_nobody_loses_a_home():
 def test_spare_lots_go_mostly_where_the_map_grows():
     per = spare_lots(np.array([1000, 1000]), np.array([90, 10]))
     assert per.sum() == 600 and per[0] > 4 * per[1]
+
+
+def test_newcomers_take_the_nearest_free_lot_then_share():
+    want = np.array([(0.0, 0.0)] * 4 + [(1000.0, 0.0)])
+    lots = np.array([(100.0, 0.0), (20.0, 0.0), (400.0, 0.0)])
+    took = settle(want, np.zeros(5, int), lots, reach=150.0)
+    assert took.tolist() == [1, 0, -1, -1, -1]
+    assert settle(want, np.zeros(5, int), np.empty((0, 2))).tolist() == [-1] * 5
