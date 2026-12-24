@@ -142,7 +142,7 @@ def _peel(poly: sg.Polygon, pts: np.ndarray) -> sg.LineString | None:
         pl_, pw = land @ u, pts @ u
         for q in np.quantile(pl_, np.linspace(0.06, 0.94, 23)):
             gain = abs((pw < q).mean() - (pl_ < q).mean())
-            if gain < 0.4:
+            if gain < 0.3:
                 continue
             o = u * q
             for g in shapely.get_parts(
@@ -164,7 +164,7 @@ def _peel(poly: sg.Polygon, pts: np.ndarray) -> sg.LineString | None:
             continue
         if any(
             shapely.contains_xy(p, pts[:, 0], pts[:, 1]).mean() - p.area / poly.area
-            > 0.4
+            > 0.3
             for p in parts
         ):
             return g
@@ -182,6 +182,16 @@ def _meet(p: np.ndarray, u: np.ndarray, roads: list, reach: float = 45.0) -> np.
     h = np.vstack(hits)
     h = h[np.argmin((h - p) @ u)]
     return h + 1.0 * u  # overshoot a little so that noding always finds the crossing
+
+
+def _unwieldy(c: sg.Polygon) -> bool:
+    """Shapes whose streets would run side by side for a long way: bent cells, narrow
+    ones, and populated ones over 60 ha."""
+    q = shapely.get_coordinates(c.minimum_rotated_rectangle)
+    e = np.hypot(*np.diff(q[:3], axis=0).T)
+    bent = c.area > 120000 and c.area < 0.7 * c.convex_hull.area
+    narrow = max(e) > 5 * min(e) and max(e) > 400
+    return bool(bent or narrow or c.area > 600000)
 
 
 def subdivide(t: Terrain, net: Net, xy: np.ndarray, most: int = 420) -> Net:
@@ -203,12 +213,7 @@ def subdivide(t: Terrain, net: Net, xy: np.ndarray, most: int = 420) -> Net:
     while todo:
         c, p = todo.pop()
         g = _peel(c, p) if len(p) > 30 and c.area > 120000 else None
-        if (
-            g is None
-            and len(p) > 30
-            and c.area > 120000
-            and c.area < 0.7 * c.convex_hull.area
-        ):  # a bent cell: streets would run its whole length round the bend
+        if g is None and len(p) > 30 and _unwieldy(c):
             g = _cut(c, _samples(c))
         if g is None and len(p) > most and c.area >= 40000:
             g = _cut(c, p)
@@ -320,8 +325,12 @@ def fill(
     *,
     mass: float = 18.0,
     workers: int = 8,
+    known: dict | None = None,
 ):
-    """Run every cell; worlds outside all cells join the nearest one."""
+    """Run every cell; worlds outside all cells join the nearest one.
+
+    ``known`` maps ``cell_key`` to a finished result, which is used as it is.
+    """
     tree = STRtree(cs)
     near = tree.query_nearest(shapely.points(xy), all_matches=False)
     who = np.zeros(len(xy), int)
@@ -346,6 +355,18 @@ def fill(
         jobs.append(
             (i, c, b[0], b[1], d, x0, y0, t.cell / 3, np.c_[xy[m], m, visits[m]], per)
         )
+    keys = {j[0]: cell_key(j[1], j[8][:, 2]) for j in jobs}
+    kept = [{**known[k], "i": i} for i, k in keys.items() if known and k in known]
+    have = {r["i"] for r in kept}
+    jobs = [j for j in jobs if j[0] not in have]
     jobs.sort(key=lambda j: -len(j[8]))
     with ProcessPoolExecutor(workers) as ex:
-        return list(ex.map(_fill_cell, jobs, chunksize=1))
+        return kept + list(ex.map(_fill_cell, jobs, chunksize=1))
+
+
+def cell_key(cell: sg.Polygon, rows: np.ndarray) -> tuple[bytes, bytes]:
+    """The same outline holding the same worlds fills the same way."""
+    return (
+        shapely.to_wkb(shapely.normalize(shapely.set_precision(cell, 0.01))),
+        np.sort(np.asarray(rows, np.int64)).tobytes(),
+    )

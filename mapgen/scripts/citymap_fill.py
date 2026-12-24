@@ -1,4 +1,10 @@
-"""Fill every cell of a road graph with streets and lots; write two parquet tables."""
+"""Fill every cell of a road graph with streets and lots; write two parquet tables.
+
+    uv run python scripts/citymap_fill.py <src> <style> <out> <workers> [previous fill]
+
+With a previous fill (its folder also holds the ``<style>.pkl`` it was made from), cells
+whose outline and worlds are unchanged are copied, not computed again.
+"""
 
 import pickle
 import sys
@@ -22,7 +28,32 @@ t, net, _, _ = pickle.loads((src / f"{style}.pkl").read_bytes())
 xy, visits = np.load(src / "xy.npy"), np.load(src / "visits.npy")
 cs = fill.cells(t, net)
 t0 = time.time()
-res = fill.fill(t, cs, xy, visits, workers=int(workers))
+known = {}
+if len(sys.argv) > 5:
+    prev = Path(sys.argv[5])
+    t_old, net_old, _, _ = pickle.loads((prev / f"{style}.pkl").read_bytes())
+    lots_of, blocks_of = {}, {}
+    q = pl.read_parquet(prev / "lots.parquet")
+    lot, pad = shapely.from_wkb(q["lot"]), shapely.from_wkb(q["pad"])
+    for k, (i, r, kind) in enumerate(q.select("cell", "row", "kind").iter_rows()):
+        lots_of.setdefault(i, []).append(
+            {"row": r, "kind": kind, "lot": lot[k], "pad": pad[k]}
+        )
+    q = pl.read_parquet(prev / "districts.parquet")
+    for i, g in zip(q["cell"], shapely.from_wkb(q["geom"]), strict=True):
+        blocks_of.setdefault(i, []).append(g)
+    for i, c in enumerate(fill.cells(t_old, net_old)):
+        ls = lots_of.get(i, [])
+        rows = np.array([x["row"] for x in ls if x["row"] >= 0], np.int64)
+        known[fill.cell_key(c, rows)] = {
+            "lots": ls,
+            "districts": blocks_of[i],
+            "streets": [],
+            "err": None,
+            "s": 0.0,
+        }
+res = fill.fill(t, cs, xy, visits, workers=int(workers), known=known)
+print("cells computed", sum(r["s"] > 0 for r in res), "copied", len(res), "total")
 lots = [
     (r["i"], q["row"], q["kind"], q["lot"], q["pad"]) for r in res for q in r["lots"]
 ]
