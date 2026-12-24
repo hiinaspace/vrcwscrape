@@ -3,7 +3,7 @@
 import * as maplibregl from "maplibre-gl";
 import workerUrl from "maplibre-gl/dist/maplibre-gl-worker.mjs?worker&url";
 import "maplibre-gl/dist/maplibre-gl.css";
-import { Protocol } from "pmtiles";
+import { PMTiles, Protocol, type RangeResponse, type Source } from "pmtiles";
 import { MapIndex, base } from "./mapindex";
 
 export interface Named { idx: number; name: string }
@@ -84,6 +84,26 @@ function pinText(id: string, source: string, filter: any, color: string): any {
     paint: { "text-color": color, "text-halo-color": "#ffffff", "text-halo-width": 2 } };
 }
 
+/** Tiles by HTTP Range. A server that ignores Range (a bare pages.dev address) sends the whole file: keep it and cut from it. */
+class TileFile implements Source {
+  private whole: Promise<ArrayBuffer> | null = null;
+  constructor(private url: string) {}
+  getKey() { return this.url; }
+  async getBytes(offset: number, length: number, signal?: AbortSignal): Promise<RangeResponse> {
+    if (!this.whole) {
+      const r = await fetch(this.url, { headers: { Range: `bytes=${offset}-${offset + length - 1}` }, signal });
+      if (r.status === 206) return { data: await r.arrayBuffer() };
+      if (!r.ok) throw new Error(`map tiles: HTTP ${r.status}`);
+      void r.body?.cancel();
+      if (!this.whole) { // one download for all, not tied to one tile's signal
+        this.whole = fetch(this.url).then((x) => x.arrayBuffer());
+        this.whole.catch(() => (this.whole = null));
+      }
+    }
+    return { data: (await this.whole!).slice(offset, offset + length) };
+  }
+}
+
 export async function openMap(host: HTMLElement, ix: MapIndex, opts: { hash: string; pick(idx: number): void; moved(hash: string): void; covered(): number }): Promise<CityMap> {
   const file = (f: string) => new URL(f, base) + "?v=" + ix.hash[f];
   const raw = await (await fetch(file("at.bin"))).arrayBuffer();
@@ -93,7 +113,9 @@ export async function openMap(host: HTMLElement, ix: MapIndex, opts: { hash: str
   let homes: Map<number, number[]> | null = null; // built on the first click
 
   maplibregl.setWorkerUrl(workerUrl);
-  maplibregl.addProtocol("pmtiles", new Protocol().tile);
+  const tiles = new Protocol();
+  tiles.add(new PMTiles(new TileFile(file(ix.tiles))));
+  maplibregl.addProtocol("pmtiles", tiles.tile);
   const none: any = { type: "FeatureCollection", features: [] };
   const parse = (h: string) => { const m = /^#([\d.]+)\/(-?[\d.]+)\/(-?[\d.]+)$/.exec(h); return m ? { zoom: +m[1], center: [+m[3], +m[2]] as [number, number] } : null; };
   const from = parse(opts.hash);
