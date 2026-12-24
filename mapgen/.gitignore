@@ -6,3 +6,4 @@ data/
 artifacts/
 *.npy
 *.npz
+editions/

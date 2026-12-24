@@ -32,3 +32,5 @@ history/
 history.json
 recent.json
 .scratch/
+review/
+/web/public/
