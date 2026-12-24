@@ -25,7 +25,8 @@ from mapgen.chen_generate import (
 )
 from mapgen.r1_seam import REGIONAL_SPLIT_WEIGHTS
 
-from .roads import Net, planarize, prune_dangles
+from .roads import Net, planarize, prune_dangles, tie_loose_ends
+from .shapes import thin_blocks, triangular
 from .terrain import Terrain
 
 UNIT = 25.0
@@ -56,6 +57,34 @@ def cells(t: Terrain, net: Net) -> list[sg.Polygon]:
     return out
 
 
+def _square_to_sides(poly: sg.Polygon, n: int = 5) -> list[float]:
+    """Directions along the cell's longest sides: a street built on them meets at least
+    one road squarely."""
+    x = shapely.get_coordinates(poly.exterior.simplify(12))
+    v = np.diff(x, axis=0)
+    o = np.argsort(-np.hypot(*v.T))[:n]
+    out: list[float] = []
+    for a in np.arctan2(v[o, 1], v[o, 0]) % np.pi:
+        for b in (a, (a + np.pi / 2) % np.pi):
+            if all(abs((b - c + np.pi / 2) % np.pi - np.pi / 2) > 0.07 for c in out):
+                out.append(float(b))
+    return out
+
+
+NARROW_M = 45.0
+
+
+def _pieces(poly: sg.Polygon, g: sg.LineString) -> tuple[list[sg.Polygon], int] | None:
+    """What a street leaves on its two sides and how many of those are triangles; None
+    if one is a sliver."""
+    ps = shapely.get_parts(poly.difference(g.buffer(6.0, cap_style="square")))
+    ps = [p for p in ps if p.area > 200]
+    if len(ps) < 2 or any(2 * p.area / p.length < NARROW_M / 2 for p in ps):
+        return None
+    was = int(triangular([poly])[0])
+    return ps, max(int(triangular(ps).sum()) - was, 0)
+
+
 def _cut(poly: sg.Polygon, pts: np.ndarray) -> sg.LineString | None:
     """The cross street that best halves the worlds of a cell: short, balanced,
     square to its ends.
@@ -72,8 +101,8 @@ def _cut(poly: sg.Polygon, pts: np.ndarray) -> sg.LineString | None:
     base = np.arctan2(long[1], long[0])
     ring = poly.exterior
     cand = []
-    for da in np.radians([0, -15, 15, -30, 30, 60, -60, 90]):
-        u = np.array([np.cos(base + da), np.sin(base + da)])
+    for a in [base, *_square_to_sides(poly), *(base + np.radians([-15, 15, -30, 30]))]:
+        u = np.array([np.cos(a), np.sin(a)])
         v = np.array([-u[1], u[0]])
         for q in np.quantile(pts @ u, [0.5, 0.42, 0.58, 0.34, 0.66, 0.2, 0.8]):
             o = u * q + v * np.median(pts @ v)
@@ -89,12 +118,15 @@ def _cut(poly: sg.Polygon, pts: np.ndarray) -> sg.LineString | None:
     for cost, g in cand:
         if cost >= best:
             break
-        parts = shapely.get_parts(poly.difference(g.buffer(0.5, cap_style="square")))
+        left = _pieces(poly, g)
+        if left is None:
+            continue
+        parts, tri = left
         share = max(shapely.contains_xy(q, pts[:, 0], pts[:, 1]).mean() for q in parts)
         bal = 1 - share
         if bal < 0.12:
             continue
-        cost *= 1 + 2.5 * (0.5 - min(bal, 0.5))
+        cost *= (1 + 2.5 * (0.5 - min(bal, 0.5))) * (1 + 0.8 * tri)
         if cost < best:
             best, line = cost, g
     return line
@@ -110,7 +142,8 @@ def _samples(poly: sg.Polygon, n: int = 900) -> np.ndarray:
 
 
 def _skew(ring: sg.LinearRing, g: sg.LineString, v: np.ndarray) -> float:
-    """How far from square a street meets the edge at its two ends, 0 to 2."""
+    """How far from square a street meets the edge at its two ends; sharp ends cost
+    much more."""
     skew = 0.0
     for x in g.coords:
         r = ring.project(sg.Point(x))
@@ -119,7 +152,8 @@ def _skew(ring: sg.LinearRing, g: sg.LineString, v: np.ndarray) -> float:
             ring.interpolate(min(r + 8, ring.length)),
         )
         w = np.array([b.x - a.x, b.y - a.y])
-        skew += abs(w @ v) / (np.hypot(*w) + 1e-9)
+        s = abs(w @ v) / (np.hypot(*w) + 1e-9)
+        skew += s + 3.0 * (s > 0.72)  # sharper than about 45 degrees: a last resort
     return skew
 
 
@@ -136,7 +170,7 @@ def _peel(poly: sg.Polygon, pts: np.ndarray) -> sg.LineString | None:
         pts = pts[:: len(pts) // 600 + 1]
     size = np.sqrt(poly.area)
     cand = []
-    for a in np.radians(np.arange(0, 180, 15)):
+    for a in _square_to_sides(poly, 8):
         u = np.array([np.cos(a), np.sin(a)])
         v = np.array([-u[1], u[0]])
         pl_, pw = land @ u, pts @ u
@@ -152,16 +186,13 @@ def _peel(poly: sg.Polygon, pts: np.ndarray) -> sg.LineString | None:
                     skew = _skew(poly.exterior, g, v)
                     cand.append((gain - 0.25 * g.length / size - 0.2 * skew, g))
     cand.sort(key=lambda z: -z[0])
-    for _, g in cand[:25]:  # the half-plane is only a guess in a bent cell: check it
-        parts = [
-            p
-            for p in shapely.get_parts(
-                poly.difference(g.buffer(0.5, cap_style="square"))
-            )
-            if p.area > 0.02 * poly.area
-        ]
-        if len(parts) < 2:
-            continue
+    ranked = []
+    for s, g in cand[:40]:
+        left = _pieces(poly, g)
+        if left is not None:
+            ranked.append((s - 0.2 * left[1], left[0], g))
+    ranked.sort(key=lambda z: -z[0])
+    for _, parts, g in ranked:  # the half-plane is a guess in a bent cell: check it
         if any(
             shapely.contains_xy(p, pts[:, 0], pts[:, 1]).mean() - p.area / poly.area
             > 0.3
@@ -213,7 +244,7 @@ def subdivide(t: Terrain, net: Net, xy: np.ndarray, most: int = 420) -> Net:
     while todo:
         c, p = todo.pop()
         g = _peel(c, p) if len(p) > 30 and c.area > 120000 else None
-        if g is None and len(p) > 30 and _unwieldy(c):
+        if g is None and len(p) > 12 and _unwieldy(c):
             g = _cut(c, _samples(c))
         if g is None and len(p) > most and c.area >= 40000:
             g = _cut(c, p)
@@ -236,7 +267,7 @@ def subdivide(t: Terrain, net: Net, xy: np.ndarray, most: int = 420) -> Net:
         k = np.argmin([shapely.distance(q, shapely.points(p)) for q in parts], axis=0)
         todo += [(q, p[k == i]) for i, q in enumerate(parts)]
     out = planarize(net.lines + new, net.cls + ["tertiary"] * len(new), snap=2.0)
-    return prune_dangles(out, 60.0)
+    return prune_dangles(tie_loose_ends(out), 60.0)
 
 
 def _modest(pad: sg.Polygon, side: float = 60.0) -> sg.Polygon:
@@ -250,6 +281,26 @@ def _modest(pad: sg.Polygon, side: float = 60.0) -> sg.Polygon:
     return max(cut, key=lambda q: q.area)
 
 
+def _streets(poly, field, mass) -> tuple[list[sg.Polygon], str | None]:
+    err = None
+    for seed in (7, 11):
+        try:
+            g = generate_layout_for_boundary(
+                BoundarySpec("cell", poly),
+                min_parcel_area=min(8.0, poly.area / 12),
+                seed=seed,
+                split_weights=REGIONAL_SPLIT_WEIGHTS,
+                density_field=field,
+                max_parcel_mass=mass,
+                street_config=StreetConfig(avoid_cul_de_sacs=True),
+            )
+            return [p.geom for p in g.layout.mesh.parcels.values()], None
+        # a failed cell stays one district and is counted
+        except Exception as e:  # noqa: BLE001
+            err = f"{type(e).__name__}: {e}"
+    return [poly], err
+
+
 def _fill_cell(job) -> dict:
     i, cell, ox, oy, dens, x0, y0, dc, pts, mass = job
     t0 = time.time()
@@ -258,24 +309,22 @@ def _fill_cell(job) -> dict:
         density=dens, x0=(x0 - ox) / UNIT, y0=(y0 - oy) / UNIT, cell=dc / UNIT
     )
     out = {"i": i, "streets": [], "districts": [poly], "lots": [], "err": None}
-    if len(pts) > 1.6 * mass:
-        for seed in (7, 11):
-            try:
-                g = generate_layout_for_boundary(
-                    BoundarySpec("cell", poly),
-                    min_parcel_area=min(8.0, poly.area / 12),
-                    seed=seed,
-                    split_weights=REGIONAL_SPLIT_WEIGHTS,
-                    density_field=field,
-                    max_parcel_mass=mass,
-                    street_config=StreetConfig(avoid_cul_de_sacs=True),
-                )
-                out["districts"] = [p.geom for p in g.layout.mesh.parcels.values()]
-                out["err"] = None
-                break
-            # a failed cell stays one district and is counted
-            except Exception as e:  # noqa: BLE001
-                out["err"] = f"{type(e).__name__}: {e}"
+    best = None
+    # fewer streets when the first try leaves thin blocks
+    for m in (mass, 1.8 * mass, 3.2 * mass):
+        if len(pts) <= 1.6 * m:
+            break
+        ds, out["err"] = _streets(poly, field, m)
+        thin = int(thin_blocks(np.array([sa.scale(g, UNIT, UNIT) for g in ds])).sum())
+        if out["err"] is None and (best is None or thin < best[0]):
+            best = (thin, ds)
+        if best and best[0] == 0:
+            break
+    # a small cell that only splits into strips stays one block
+    if best and (best[0] == 0 or best[0] < 0.3 * len(best[1])):
+        out["districts"] = best[1]
+    if best:
+        out["err"] = None
     ds = out["districts"]
     if len(pts):
         P = shapely.points((pts[:, 0] - ox) / UNIT, (pts[:, 1] - oy) / UNIT)
@@ -349,6 +398,14 @@ def fill(
             * UNIT**2
         )
         x0, y0 = t.origin + (lo - 0.5) * t.cell
+        # the blur leaks the town next door into an empty cell: keep the shape of the
+        # density, but make it add up to the worlds that are really here
+        gy, gx = np.mgrid[: d.shape[0], : d.shape[1]]
+        h = t.cell / 3
+        inside = shapely.contains_xy(c, x0 + (gx + 0.5) * h, y0 + (gy + 0.5) * h)
+        total = d[inside].sum() * (h / UNIT) ** 2
+        if total > 0:
+            d = d * np.float32(len(m) / total)
         # countryside gets smaller blocks, or its few streets lie far from most worlds
         sparse = len(m) / (c.area / 1e6) < 250
         per = min(mass, 8.0) if sparse else mass

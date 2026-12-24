@@ -13,7 +13,10 @@ import shapely
 import shapely.geometry as sg
 
 from .roads import CLASSES, Net, bad_ends, chains, corners, heading, incident, resample
+from .shapes import corner_count, thin_blocks, triangular
 from .terrain import Terrain
+
+__all__ = ["corner_count", "thin_blocks", "triangular"]
 
 
 def road_checks(t: Terrain, net: Net) -> dict[str, float]:
@@ -87,9 +90,3 @@ def road_checks(t: Terrain, net: Net) -> dict[str, float]:
     G = nx.Graph(net.ends)
     out["components"] = nx.number_connected_components(G)
     return {k: round(v, 4) if isinstance(v, float) else v for k, v in out.items()}
-
-
-def thin_blocks(blocks: np.ndarray, width: float = 30.0, length: float = 250.0):
-    """Blocks that are long strips; bundles of them read as parallel frontage roads."""
-    eff = 2 * shapely.area(blocks) / shapely.length(blocks)
-    return (eff < width) & (shapely.length(blocks) > 2 * length)

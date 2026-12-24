@@ -25,6 +25,7 @@ from shapely.prepared import prep
 from skimage.graph import MCP_Geometric
 from skimage.morphology import skeletonize
 
+from .shapes import triangular
 from .terrain import Terrain
 
 CLASSES = ("motorway", "primary", "secondary", "tertiary")
@@ -790,6 +791,163 @@ def finish(net: Net, t: Terrain, dangle: float = 700.0) -> Net:
     for _ in range(3):  # a rounded corner may cross a neighbour, which adds a joint
         net = round_corners(net)
         net = prune_dangles(planarize(net.lines, net.cls, snap=2.0), 60.0)
+    return square_ends(open_triangles(net))
+
+
+def _arms_gap(net: Net, es: list[tuple[int, int]]) -> dict[int, float]:
+    """The angle from each arm of a junction to its nearest neighbour."""
+    h = [heading(net.lines[e], k, 80.0) for e, k in es]
+    a = np.degrees([np.arctan2(v[1], v[0]) for v in h])
+    d = np.abs((a[:, None] - a[None] + 180) % 360 - 180) + 999 * np.eye(len(a))
+    return {e: float(g) for (e, _), g in zip(es, d.min(1), strict=True)}
+
+
+def square_ends(net: Net, sharp: float = 52.0) -> Net:
+    """Turn a minor road that meets another at a sharp angle so that it joins squarely
+    a little further along. Junctions of five arms and more are taken apart the same
+    way."""
+    for _ in range(4):
+        inc = incident(net)
+        lines = [x.copy() for x in net.lines]
+        length = [sg.LineString(x).length for x in lines]
+        busy: set[int] = set()
+        moved = 0
+        for es in sorted(inc.values(), key=lambda v: -len(v)):
+            if len(es) < 3 or busy & {e for e, _ in es}:
+                continue
+            limit = 100.0 if len(es) > 4 else sharp
+            minor = ("tertiary", "secondary") if len(es) > 4 else ("tertiary",)
+            h = {e: heading(lines[e], k, 80.0) for e, k in es}
+            if len(h) < len(es):
+                continue
+            pairs = []
+            for e, k in es:
+                for f, kf in es:
+                    if f == e or net.cls[e] not in minor:
+                        continue
+                    g = np.degrees(np.arccos(np.clip(h[e] @ h[f], -1, 1)))
+                    if g < limit:
+                        pairs.append(
+                            (g - 200 * (net.cls[e] == "tertiary"), e, k, f, kf)
+                        )
+            for _, e, k, f, kf in sorted(pairs):
+                x = lines[e][::-1] if k else lines[e]
+                y = sg.LineString(lines[f][::-1] if kf else lines[f])
+                gx = sg.LineString(x)
+                minor_road = net.cls[e] == "tertiary"
+                reach = min(260.0 if minor_road else 600.0, 0.6 * length[e])
+                a = np.array(gx.interpolate(reach).coords[0])
+                at = y.project(sg.Point(a))
+                far = 0.6 * y.length if minor_road else min(130.0, 0.6 * y.length)
+                at = float(np.clip(at, min(70.0, far), far))
+                if y.length < 130 or reach < 90:
+                    continue
+                q = np.array(y.interpolate(at).coords[0])
+                d = np.r_[0, np.cumsum(np.hypot(*np.diff(x, axis=0).T))]
+                turn = np.array(gx.interpolate(0.75 * reach).coords[0])
+                w = np.linspace(0, 1, 8)[:, None]
+                bend = (1 - w) ** 2 * q + 2 * w * (1 - w) * (q + turn) / 2 + w**2 * a
+                z = np.vstack([bend, x[d > reach + 5]])
+                if len(z) < 9 or sg.LineString(bend).crosses(y):
+                    z = np.vstack([q, x[d > reach + 5]])
+                    if len(z) < 2:
+                        continue
+                lines[e] = z[::-1] if k else z
+                busy |= {v for v, _ in es}
+                moved += 1
+                break
+        if not moved:
+            break
+        net = planarize(lines, net.cls, snap=2.0)
+        net = prune_dangles(net, 60.0)
+    return net
+
+
+def tie_loose_ends(net: Net, reach: float = 45.0) -> Net:
+    """Join streets that stop just short of a road, and drop any piece still alone."""
+    lines = [x.copy() for x in net.lines]
+    geo = [sg.LineString(x) for x in lines]
+    tree = shapely.STRtree(geo)
+    for es in incident(net).values():
+        if len(es) != 1:
+            continue
+        e, k = es[0]
+        p = lines[e][-1] if k else lines[e][0]
+        near = [
+            (geo[j].distance(sg.Point(p)), j)
+            for j in tree.query(sg.Point(p).buffer(reach))
+            if j != e
+        ]
+        if near and min(near)[0] < reach:
+            g = geo[min(near)[1]]
+            q = np.array(g.interpolate(g.project(sg.Point(p))).coords[0])
+            q += (q - p) / max(np.hypot(*(q - p)), 1e-9)
+            lines[e] = np.vstack([lines[e], q] if k else [q, lines[e]])
+    net = planarize(lines, net.cls, snap=2.0)
+    g = nx.Graph()
+    g.add_edges_from(net.ends)
+    main = set(max(nx.connected_components(g), key=len))
+    keep = [i for i, (a, _) in enumerate(net.ends) if a in main]
+    return build_net([net.lines[i] for i in keep], [net.cls[i] for i in keep])
+
+
+def open_triangles(net: Net, sharp: float = 40.0, most: float = 2.5e6) -> Net:
+    """Take out minor roads that make triangular districts, needle-sharp corners or
+    junctions of five arms and more. ``subdivide`` then lays square streets there.
+
+    Real cities have triangles too, but as small leftovers: 1 to 5 % of the land
+    between main roads.
+    """
+    for _ in range(12):
+        inc = incident(net)
+        lines = [sg.LineString(x) for x in net.lines]
+        faces = shapely.get_parts(
+            shapely.polygonize([shapely.node(shapely.multilinestrings([lines]))])
+        )
+        tree = shapely.STRtree(faces)
+        mid = shapely.line_interpolate_point(lines, 0.5, normalized=True)
+        is_tri = triangular(faces) & (shapely.area(faces) > 8000)
+        gap: dict[int, float] = {}
+        many = set()
+        for es in inc.values():
+            if len(es) < 3:
+                continue
+            for e, g in _arms_gap(net, es).items():
+                gap[e] = min(gap.get(e, 180.0), g)
+                if len(es) > 4:
+                    many.add(e)
+        cand = []
+        for e, c in enumerate(net.cls):
+            a, b = net.ends[e]
+            if c != "tertiary" or len(inc[a]) < 3 or len(inc[b]) < 3:
+                continue
+            two = tree.query(mid[e].buffer(1.0), predicate="intersects")
+            if len(two) != 2:
+                continue
+            both = shapely.union_all(faces[two].tolist()).buffer(0)
+            if both.geom_type != "Polygon" or both.area > most:
+                continue
+            solid = both.area / both.convex_hull.area
+            if solid < 0.72:
+                continue
+            better = int(is_tri[two].sum()) - int(triangular([both])[0])
+            gain = 2.0 * better + (gap.get(e, 180) < sharp) + (e in many) + solid - 1
+            if gain > 0.5:
+                cand.append((gain, e, set(two.tolist()), {a, b}))
+        cand.sort(key=lambda z: -z[0])
+        used: set[int] = set()
+        joints: set[int] = set()
+        drop = set()
+        for _, e, fs, ab in cand:  # one change per face and joint in each pass
+            if used & fs or joints & ab:
+                continue
+            used |= fs
+            joints |= ab
+            drop.add(e)
+        if not drop:
+            break
+        keep = [i for i in range(len(net.lines)) if i not in drop]
+        net = planarize([net.lines[i] for i in keep], [net.cls[i] for i in keep])
     return net
 
 
@@ -973,4 +1131,56 @@ def round_corners(net: Net, least: float = 25.0) -> Net:
             y = x + np.exp(-((d / max(s, 1.0)) ** 2))[:, None] * (mid - x[-k])
             y[-k], y[k - 1] = mid, x[k - 1]  # the far end stays on its own junction
             lines[e] = y
+    return build_net(lines, net.cls)
+
+
+def meander(
+    net: Net,
+    t: Terrain,
+    waves: tuple[tuple[float, float], ...] = ((2300.0, 100.0), (650.0, 24.0)),
+    seed: int = 5,
+) -> Net:
+    """Bend the whole network with one smooth field, as if it had grown round hills.
+
+    Every road moves with the ground under it, so junctions stay joined and no roads
+    start to cross. ``waves`` are (wavelength, swing) in metres. Planned centres bend
+    less, and nothing moves at the shore.
+    """
+    rng = np.random.default_rng(seed)
+    z = max(1, int(round(60.0 / t.cell)))
+    land = t.land_mask[::z, ::z]
+    h = t.cell * z
+    push = np.zeros((2, *land.shape))
+    off = np.ones(land.shape, bool)
+    for x, c in zip(net.lines, net.cls, strict=True):
+        if c == "motorway":
+            r, q = np.round(t.to_grid(resample(x, h / 2)) / z).astype(int)
+            ok = (r >= 0) & (q >= 0) & (r < land.shape[0]) & (q < land.shape[1])
+            off[r[ok], q[ok]] = False
+    calm = np.clip(ndi.distance_transform_edt(off) * h / 700.0 - 0.1, 0, 1)
+    for wave, swing in waves:
+        n = ndi.gaussian_filter(
+            rng.standard_normal((2, *land.shape)), (0, wave / 4.4 / h, wave / 4.4 / h)
+        )
+        n *= swing / (n.std() * 1.4)
+        push += n if wave > 1000 else n * calm  # a motorway takes only the long bends
+    dense = ndi.gaussian_filter(t.fine[::z, ::z], 400 / h)
+    town = np.clip(dense / np.quantile(dense[land], 0.97), 0, 1)
+    shore = np.clip(ndi.distance_transform_edt(land) * h / 500.0, 0, 1)
+    push *= shore**2 * (3 - 2 * shore) * (1 - 0.6 * town)
+    lines = []
+    for x in net.lines:
+        y = resample(x, 35.0)
+        y[0], y[-1] = x[0], x[-1]
+        g = np.asarray(t.to_grid(y), float).reshape(2, -1) / z
+        lines.append(
+            y
+            + np.stack(
+                [
+                    ndi.map_coordinates(push[k], g, order=1, mode="nearest")
+                    for k in (0, 1)
+                ],
+                1,
+            )
+        )
     return build_net(lines, net.cls)

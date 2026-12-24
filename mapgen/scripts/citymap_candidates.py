@@ -60,9 +60,10 @@ for style in a.styles.split(","):
             net,
             {"motorway": 250.0, "primary": 260.0, "secondary": 180.0, "tertiary": 90.0},
         )
+    (a.out / f"{style}-rough.pkl").write_bytes(pickle.dumps((t, net, towns, mass)))
     net = roads.finish(net, t)
     tick(f"finished {len(net.lines)}")
-    net = fill.subdivide(t, net, xy)
+    net = roads.meander(fill.subdivide(t, net, xy), t)
     n = {k: net.cls.count(k) for k in roads.CLASSES}
     tick(f"{style} net {len(net.lines)} edges {n}")
     (a.out / f"{style}.pkl").write_bytes(pickle.dumps((t, net, towns, mass)))

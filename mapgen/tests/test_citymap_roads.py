@@ -6,18 +6,24 @@ import numpy as np
 import shapely
 import shapely.geometry as sg
 
-from mapgen.citymap.fill import _cut
+from mapgen.citymap.fill import _cut, _pieces, fill
 from mapgen.citymap.roads import (
     bad_ends,
     build_net,
     collapse_short,
     corners,
     demote_stubs,
+    meander,
+    open_triangles,
     planarize,
     round_corners,
     settle_ends,
+    square_ends,
+    tie_loose_ends,
     trim_ends,
 )
+from mapgen.citymap.shapes import triangular
+from mapgen.citymap.terrain import Terrain
 
 
 def _line(*p):
@@ -161,3 +167,97 @@ def test_merging_junctions_keeps_short_roads_attached():
     out = collapse_short(net, 100.0)
     assert len(out.lines) == 6
     assert len(out.nodes) == len(net.nodes) - 1
+
+
+def _flat(size=4000.0, cell=50.0, fine=None):
+    n = int(size / cell)
+    f = np.full((n, n), 1e-6) if fine is None else fine
+    land = np.ones((n, n), bool)
+    return Terrain(
+        np.zeros(2), cell, f, f, land, sg.MultiPolygon([sg.box(0, 0, size, size)])
+    )
+
+
+def test_an_empty_cell_beside_a_town_gets_no_town_streets():
+    """The blurred density of the town next door once filled it with long strips."""
+    fine = np.full((80, 80), 1e-6)
+    fine[:, :40] = 4e-4  # worlds per m2: hundreds leak into the cell below
+    rng = np.random.default_rng(0)
+    xy = rng.uniform((1500, 1000), (2900, 1900), (16, 2))
+    res = fill(
+        _flat(fine=fine),
+        [sg.box(1500, 1000, 2900, 1900)],
+        xy,
+        np.ones(16),
+        workers=1,
+    )
+    assert len(res[0]["districts"]) <= 4
+    assert sorted(q["row"] for q in res[0]["lots"] if q["row"] >= 0) == list(range(16))
+
+
+def test_a_cut_beside_an_existing_road_is_refused():
+    cell = sg.box(0, 0, 1000, 300)
+    assert _pieces(cell, sg.LineString([(0, 15), (1000, 15)])) is None
+    assert _pieces(cell, sg.LineString([(500, 0), (500, 300)])) is not None
+
+
+def test_minor_diagonal_that_makes_two_triangles_goes():
+    box = [(0, 0), (800, 0), (800, 800), (0, 800), (0, 0)]
+    sides = [_line(a, b) for a, b in zip(box, box[1:], strict=False)]
+    arms = [_line((-300, 0), (0, 0)), _line((800, 800), (1100, 800))]
+    net = planarize(
+        [*sides, *arms, _line((0, 0), (800, 800))],
+        ["primary"] * 6 + ["tertiary"],
+    )
+    out = open_triangles(net)
+    assert "tertiary" not in out.cls
+    assert "primary" in out.cls
+
+
+def test_sharp_minor_road_is_turned_to_meet_the_main_road():
+    a = np.radians(25)
+    net = planarize(
+        [
+            _line((-900, 0), (0, 0)),
+            _line((0, 0), (900, 0)),
+            _line((0, 0), (0, -600)),
+            _line((0, 0), (900 * np.cos(a), 900 * np.sin(a))),
+        ],
+        ["primary", "primary", "secondary", "tertiary"],
+    )
+    out = square_ends(net)
+    i = out.cls.index("tertiary")
+    foot = out.lines[i][np.argmin(np.abs(out.lines[i][:, 1]))]
+    assert foot[0] > 60 and abs(foot[1]) < 3
+
+
+def test_street_ending_short_of_a_road_is_joined_and_a_lone_piece_dropped():
+    net = build_net(
+        [
+            _line((0, 0), (500, 0)),
+            _line((250, 20), (250, 300)),
+            _line((2000, 2000), (2300, 2000)),
+        ],
+        ["primary", "tertiary", "tertiary"],
+    )
+    out = tie_loose_ends(net)
+    assert max(np.ravel(out.lines[0])) < 1000
+    assert any(np.allclose(p, (250, 0), atol=2) for p in out.nodes)
+    assert all(x.max() < 1000 for x in out.lines)
+
+
+def test_meander_keeps_junctions_joined():
+    net = planarize(
+        [_line((600, 2000), (3400, 2000)), _line((2000, 600), (2000, 3400))],
+        ["primary", "tertiary"],
+    )
+    out = meander(net, _flat())
+    assert len(out.nodes) == len(net.nodes)
+    assert max(np.ptp(x, axis=0).min() for x in out.lines) > 5
+    joint = [n for n in range(5) if sum(n in e for e in out.ends) == 4]
+    assert len(joint) == 1
+
+
+def test_triangles_are_told_from_blocks():
+    tri = sg.Polygon([(0, 0), (400, 0), (0, 400)])
+    assert triangular([tri, sg.box(0, 0, 400, 200)]).tolist() == [True, False]
