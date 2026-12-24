@@ -2,8 +2,17 @@
 
 The map is flat metres. It is placed on the equator, where web-mercator metres are true,
 so a web map library can show it without a custom projection.
+
+    citymap_tiles.py <net.pkl> <fill dir> <worlds.parquet> <names.json> <out.pmtiles>
+        [<world_order.parquet> <data version>]
+
+With the last two it writes the map for the search site: worlds are numbered in the
+site's index order (its ``build_index.py`` writes that file), carry no more than their
+label needs, and ``x`` marks those tagged adult or sexual. ``at.bin`` (every world's
+position) and ``map.json`` go beside the tiles.
 """
 
+import hashlib
 import json
 import pickle
 import shutil
@@ -22,6 +31,7 @@ from mapgen.citymap import draw
 
 M = 111319.49079327358  # metres per degree at the equator
 net_pkl, fill_dir, worlds, names_json, out = map(Path, sys.argv[1:6])
+order, version = (Path(sys.argv[6]), int(sys.argv[7])) if sys.argv[6:] else (None, 0)
 tmp = out.with_suffix(".layers")
 tmp.mkdir(parents=True, exist_ok=True)
 t, net, towns, mass = pickle.loads(net_pkl.read_bytes())
@@ -89,7 +99,10 @@ g = g[shapely.area(g) > 60]
 write("parks", g, [{}] * len(g), 12)
 
 homes = lots.filter((pl.col("kind") == "lot") & (pl.col("row") >= 0))
-d = pl.read_parquet(worlds, columns=["world_id", "name", "visits", "author_name"])
+d = pl.read_parquet(
+    worlds, columns=["world_id", "name", "visits", "author_name", "tags"]
+)
+everyone = d["world_id"]
 # worlds that share a building have the same footprint; the most visited one names it
 homes = (
     homes.with_columns(v=d["visits"].fill_null(0).gather(homes["row"]))
@@ -119,10 +132,29 @@ b = shapely.bounds(pads)
 thin = np.minimum(b[:, 2] - b[:, 0], b[:, 3] - b[:, 1]) < 3.0
 pads[thin] = shapely.buffer(shapely.centroid(pads[thin]), 2.5, cap_style="square")
 tick(f"{thin.sum()} thin buildings widened")
-tower = [
-    {"r": r, "w": len(q), "all": json.dumps(q)} if len(q) > 1 else {"r": r}
-    for r, q in zip(homes["row"].to_list(), homes["all"].to_list(), strict=True)
-]
+num = np.arange(len(everyone))  # a world's number on the page that shows the map
+if order:
+    site = pl.read_parquet(order).with_row_index("num")
+    num = everyone.to_frame().join(
+        site, on="world_id", how="left", maintain_order="left"
+    )["num"]
+    if num.null_count() or len(site) != len(everyone):
+        raise SystemExit("the map and the search site hold different worlds")
+    num = num.to_numpy()
+adult = d["tags"].list.eval(pl.element().is_in(["content_adult", "content_sex"]))
+adult = adult.list.any().fill_null(False).to_list()
+mine = num[homes["row"].to_numpy()].tolist()
+tower = (
+    [
+        {"r": r} | ({"w": len(q)} if len(q) > 1 else {}) | ({"x": 1} if x else {})
+        for r, q, x in zip(mine, homes["all"].to_list(), adult, strict=True)
+    ]
+    if order
+    else [
+        {"r": r, "w": len(q), "all": json.dumps(q)} if len(q) > 1 else {"r": r}
+        for r, q in zip(homes["row"].to_list(), homes["all"].to_list(), strict=True)
+    ]
+)
 write("homes", pads, tower, 14)
 
 # A world's name first shows at the zoom where it has enough visits by the measure of
@@ -156,6 +188,14 @@ props = [
         strict=True,
     )
 ]
+if order:
+    slim = zip(mine, adult, props, strict=True)
+    props = [
+        {k: p[k] for k in ("n", "k", "f", "w") if k in p}
+        | {"r": r}
+        | ({"x": 1} if x else {})
+        for r, x, p in slim
+    ]
 write("worlds", [shapely.Point(p) for p in at], props, np.minimum(first, 16))
 
 # towns first, then neighbourhoods, each by size: the order in which labels win a place
@@ -181,3 +221,24 @@ subprocess.run(
 )
 shutil.rmtree(tmp)
 tick(f"{out} {out.stat().st_size / 1e6:.1f} MB")
+if order:
+    # everyone's position as two 16-bit numbers across the map, all x then all y
+    where = np.empty((len(everyone), 2))
+    for p, q in zip(at, homes["all"].to_list(), strict=True):
+        where[num[q]] = p
+    lo, hi = where.min(0), where.max(0)
+    grid = np.round((where - lo) / (hi - lo) * 65535).astype("<u2")
+    (out.parent / "at.bin").write_bytes(grid.T.tobytes())
+    files = {
+        f: hashlib.sha256((out.parent / f).read_bytes()).hexdigest()[:16]
+        for f in (out.name, "at.bin")
+    }
+    index = {
+        "version": version,
+        "n": len(everyone),
+        "tiles": out.name,
+        "bounds": [*(lo / M).tolist(), *(hi / M).tolist()],
+        "land": [v / M for v in t.land.bounds],
+        "hash": files,
+    }
+    (out.parent / "map.json").write_text(json.dumps(index))
