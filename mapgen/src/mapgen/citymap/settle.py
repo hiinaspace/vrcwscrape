@@ -36,12 +36,17 @@ GAP_M = 5.0  # between neighbouring houses
 
 
 def gaps(
-    pads: np.ndarray, lots: np.ndarray, blocks: np.ndarray, most: int = 3
+    pads: np.ndarray,
+    lots: np.ndarray,
+    blocks: np.ndarray,
+    most: int = 3,
+    taken: np.ndarray | None = None,
 ) -> tuple[np.ndarray, np.ndarray]:
     """Room for another house beside each house, on the same lot and along the street.
 
     Returns the new footprints and the index of the lot each one is on. A new house is
     a copy of the one next to it, moved sideways, so it keeps the line of the street.
+    It stays clear of the footprints in ``taken`` and of the other new ones.
     """
     tree = shapely.STRtree(blocks)
     mid = shapely.centroid(pads)
@@ -70,4 +75,14 @@ def gaps(
                     break
                 out.append(g)
                 on.append(k)
-    return np.array(out, object), np.array(on, int)
+    new, src = np.array(out, object), np.array(on, int)
+    if not len(new):
+        return new, src
+    ok = np.ones(len(new), bool)
+    if taken is not None:
+        i, _ = shapely.STRtree(taken).query(new, predicate="dwithin", distance=2.0)
+        ok[i] = False
+    i, j = shapely.STRtree(new).query(new, predicate="dwithin", distance=2.0)
+    for a, b in zip(i[j < i], j[j < i], strict=True):  # the earlier one stays
+        ok[a] &= not ok[b]
+    return new[ok], src[ok]

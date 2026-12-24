@@ -56,7 +56,8 @@ for i in range(0, len(d), PART):
     )
 vectors = data / "gemma2_full_f16.npy"
 key = hashlib.sha256("\n".join(d["world_id"].to_list()).encode())
-key.update(f"{vectors.stat().st_size} {K}".encode())
+ids = pl.read_parquet(data / "ids.parquet").with_row_index("vec")
+key.update(f"{ids['text_sha'].hash(0).sum()} {ids.height} {K}".encode())
 manifest = {"rows": len(d), "k": K, "order": key.hexdigest()}
 stamp = out / "manifest.json"
 same = stamp.exists() and json.loads(stamp.read_text()) == manifest
@@ -65,13 +66,12 @@ if same and (out / "near.u32").exists():
     sys.exit()
 stamp.unlink(missing_ok=True)  # written last, so a half-made bundle has none
 t0 = time.time()
-ids = pl.read_parquet(data / "ids.parquet").with_row_index("vec")
 row = d.select("world_id").join(ids, on="world_id", how="left", maintain_order="left")
 assert row["vec"].null_count() == 0
 X = np.load(vectors, mmap_mode="r")[row["vec"].to_numpy()].astype(np.float32)
 X /= np.linalg.norm(X, axis=1, keepdims=True)
 near = np.empty((len(X), K), np.uint32)
-STEP = 1024
+STEP = 256  # about 0.6 GB for each worker
 
 
 def block(i):
@@ -85,7 +85,7 @@ def block(i):
 # one BLAS thread each: the partition step is as slow as the product, so split by rows
 with ThreadPoolExecutor(int(sys.argv[4])) as ex:
     for n, _ in enumerate(ex.map(block, range(0, len(X), STEP)), 1):
-        if n % 40 == 0:
+        if n % 160 == 0:
             print(f"{n * STEP} rows {time.time() - t0:.0f}s", flush=True)
 near.tofile(out / "near.u32")
 stamp.write_text(json.dumps(manifest))
