@@ -14,6 +14,7 @@ import { semUi, SemUi } from "./ui/semui";
 import { asofTitle, initAsof } from "./ui/asof";
 import { SORTS, State, facetCount, filtersOf, readUrl, toUrl } from "./ui/state";
 import { initThumbs, lazyThumbs } from "./ui/thumbs";
+import { createMapView } from "./ui/mapview";
 import { $, esc } from "./ui/util";
 
 declare global {
@@ -42,6 +43,7 @@ const ctx = { eng, state: readUrl(), change } as unknown as Ctx;
 let facets: ReturnType<typeof createFacets>;
 let pills: ReturnType<typeof createPills>;
 let detail: ReturnType<typeof createDetail>;
+let mapView: ReturnType<typeof createMapView>;
 
 let resolveReady!: (v: any) => void;
 window.vrcwSearchReady = new Promise((r) => (resolveReady = r));
@@ -96,8 +98,12 @@ async function boot() {
   facets = createFacets(ctx, $("#facets"));
   facets.build();
   pills = createPills(ctx, $("#pills"), () => { $<HTMLInputElement>("#q").value = ctx.state.q; facets.sync(); change(); });
+  mapView = createMapView(ctx, {
+    open: (id) => void detail.open(id, true),
+    commit, refresh: () => void refresh(), reopen: () => { if (ctx.state.world) void detail.open(ctx.state.world, false); },
+  });
   detail = createDetail(ctx, $("#detail"), {
-    commit, mark,
+    commit, mark, shown: mapView.shown, neighbours: mapView.neighbours,
     addTag: (t) => { const s = ctx.state; if (!s.tags.includes(t)) s.tags.push(t); s.tags_ex = s.tags_ex.filter((x) => x !== t); if (!wide()) detail.close(true); change(); },
     setAuthor: (a) => { ctx.state.author = a; if (!wide()) detail.close(true); change(); },
   });
@@ -127,10 +133,12 @@ async function boot() {
     ctx.state = readUrl();
     $<HTMLInputElement>("#q").value = ctx.state.q;
     facets.sync();
+    mapView.sync();
     void refresh();
     if (ctx.state.world) void detail.open(ctx.state.world, false); else detail.close(false);
   });
 
+  await mapView.init();
   await refresh();
   booted = true;
   setStatus(`${eng.c.n.toLocaleString()} worlds · ready in ${Math.round(performance.now() - t0)} ms`);
@@ -144,7 +152,7 @@ const wide = () => window.matchMedia("(min-width:1024px)").matches;
 // ---------------- state -> URL -> results
 function commit(push = false) {
   const u = toUrl(ctx.state);
-  if (u !== location.pathname + location.search) (push ? history.pushState : history.replaceState).call(history, null, "", u);
+  if (u !== location.pathname + location.search + location.hash) (push ? history.pushState : history.replaceState).call(history, null, "", u);
 }
 let timer: any, typingTimer: any, typingPushed = false;
 /** discrete actions push a history entry; continuous input (typing, slider drags) pushes one entry per burst (1 s idle) and replaces after that */
@@ -202,6 +210,7 @@ async function refresh() {
   await facets.render(r.facetCounts as FacetCounts, r.total);
   if (my !== seq) return;
   void renderSemantic(my, new Set(r.idx));
+  void mapView.found(r.idx, infos.map((w) => w.name), r.total, effSort(), () => my === seq);
 }
 
 const authorNames = new Map<string, string>();

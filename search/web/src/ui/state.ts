@@ -19,8 +19,11 @@ export interface State {
   sort: Sort | "";                        // "" = automatic (trending without a text query, relevance with one)
   asc: boolean;
   world: string;
+  view: "list" | "map";
 }
 
+/** the map's position, "#zoom/lat/lng"; part of the address in the map view only */
+export const mapPos = { hash: location.hash };
 export const SORTS: Sort[] = ["trending", "relevance", "visits", "favorites", "updated", "published", "capacity", "uploads"];
 const ALL_SORTS: string[] = [...SORTS, "text"];
 
@@ -38,6 +41,7 @@ export function readUrl(): State {
     tags: csv(p.get("tags")), tags_ex: csv(p.get("tags_ex")), status: csv(p.get("status")), status_ex: csv(p.get("status_ex")),
     cw: csv(p.get("cw")), cwx: csv(p.get("cw_exclude")),
     author: p.get("author") ?? "", sort: (ALL_SORTS.includes(sort) ? sort : "") as Sort | "", asc: p.get("asc") === "1", world: p.get("world") ?? "",
+    view: p.get("view") === "map" ? "map" : "list",
   };
 }
 
@@ -59,8 +63,9 @@ export function toUrl(s: State): string {
   set("sort", s.sort);
   if (s.asc) p.set("asc", "1");
   set("world", s.world);
+  if (s.view === "map") p.set("view", "map");
   const q = p.toString();
-  return location.pathname + (q ? "?" + q : "");
+  return location.pathname + (q ? "?" + q : "") + (s.view === "map" ? mapPos.hash : "");
 }
 
 export const filtersOf = (s: State): Filters => ({

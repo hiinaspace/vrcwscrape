@@ -15,6 +15,9 @@
       <button id="syntax-btn" data-testid="syntax-help" class="help" type="button" aria-expanded="false" aria-controls="syntax-pop" title="Search syntax">?</button>
       <div id="syntax-pop" class="pop" hidden></div>
     </div>
+    <div id="views" class="views" role="group" aria-label="View" hidden>
+      <button type="button" data-view="list" data-testid="view-list">List</button><button type="button" data-view="map" data-testid="view-map">Map</button>
+    </div>
     <div id="sem-host" class="sem"></div>
     <button id="fbtn" class="fbtn" type="button">Filters</button>
     <span id="status" class="status" aria-live="polite"></span>
@@ -23,6 +26,11 @@
   </header>
   <div id="sem-panel" class="sem-panel" hidden></div>
   <div class="layout">
+    <button id="side-toggle" class="side-toggle" type="button" data-testid="side-toggle" aria-expanded="true" title="Hide the sidebar">‹</button>
+    <div id="side-tabs" class="side-tabs" role="group" aria-label="Sidebar" hidden>
+      <button type="button" data-side="results">Results</button><button type="button" data-side="filters">Filters</button>
+    </div>
+    <div id="mapwrap" class="mapwrap" data-testid="map" hidden><div id="map"></div><div id="map-note" class="map-note" hidden></div></div>
     <aside id="facets" class="facets"></aside>
     <main>
       <div id="pills" class="pills" data-testid="pills" hidden></div>

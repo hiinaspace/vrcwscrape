@@ -19,6 +19,10 @@ export function createDetail(ctx: Ctx, host: HTMLElement, hooks: {
   mark(id: string): void; // highlight the selected result row
   addTag(tag: string): void;
   setAuthor(authorId: string): void;
+  /** a world is on show (null = closed): its number, and its similar worlds once known */
+  shown?(me: { idx: number; name: string } | null, similar: { idx: number; name: string }[]): void;
+  /** other worlds in the same building on the map */
+  neighbours?(idx: number): number[];
 }): Detail {
   const eng = ctx.eng;
   let seq = 0;
@@ -56,10 +60,12 @@ export function createDetail(ctx: Ctx, host: HTMLElement, hooks: {
         <div class="tg">${tags.map((t) => `<button type="button" class="tag" data-t="${esc(t)}" title="show only worlds tagged ${esc(label(t))}">${esc(label(t))}</button>`).join("")}</div>
         <p class="desc">${esc(cc.d[j] ?? "")}</p>
         <section class="history" data-testid="history-panel" ${eng.m.history ? "" : "hidden"}><h3>History</h3><p class="dim">loading…</p></section>
-        <h3>Similar worlds</h3><ol data-testid="similar-list" class="similar"><li class="dim">loading…</li></ol></article>`;
+        <div class="building" data-testid="building" hidden></div><h3>Similar worlds</h3><ol data-testid="similar-list" class="similar"><li class="dim">loading…</li></ol></article>`;
     host.scrollTop = 0;
     wire();
     lazyThumbs(host);
+    hooks.shown?.({ idx, name: w.name }, []);
+    void fillBuilding(idx, my);
     void fillHistory(eng, host.querySelector(".history") as HTMLElement, idx, () => my === seq);
     host.querySelector("#c-author")!.addEventListener("click", (e) => { e.preventDefault(); hooks.setAuthor(w.authorId); });
     host.querySelectorAll<HTMLElement>(".tg [data-t]").forEach((b) => b.addEventListener("click", () => hooks.addTag(b.dataset.t!)));
@@ -69,10 +75,24 @@ export function createDetail(ctx: Ctx, host: HTMLElement, hooks: {
     if (!nb.length) { list.innerHTML = `<li class="dim">no neighbor data for this world</li>`; return; }
     const infos = await eng.info(nb);
     if (my !== seq) return;
+    hooks.shown?.({ idx, name: w.name }, infos.map((x, k) => ({ idx: nb[k], name: x.name })));
     list.innerHTML = infos.map((x, k) => `<li data-id="${esc(x.id)}"><a href="?world=${esc(x.id)}" class="sthumb">${thumbBox(nb[k], x.id)}</a><span><a href="?world=${esc(x.id)}" class="stitle">${esc(x.name)}</a><small>${esc(x.author)} · cap ${c.cap[nb[k]]} · ${fmt(c.visits[nb[k]])} visits</small></span></li>`).join("");
     lazyThumbs(list);
     list.addEventListener("click", (e) => {
       const a = (e.target as HTMLElement).closest("a[href^='?world=']") as HTMLAnchorElement | null; if (!a) return;
+      e.preventDefault(); void open(a.getAttribute("href")!.slice(7), true);
+    });
+  }
+  async function fillBuilding(idx: number, my: number) {
+    const others = (hooks.neighbours?.(idx) ?? []).filter((i) => i !== idx);
+    if (!others.length) return;
+    const infos = await eng.info(others.slice(0, 40));
+    const box = host.querySelector(".building") as HTMLElement | null;
+    if (my !== seq || !box) return;
+    box.innerHTML = `<h3>In the same building (${others.length})</h3><ul>${infos.map((x) => `<li><a href="?world=${esc(x.id)}">${esc(x.name)}</a> <small>${esc(x.author)}</small></li>`).join("")}</ul>`;
+    box.hidden = false;
+    box.addEventListener("click", (e) => {
+      const a = (e.target as HTMLElement).closest("a"); if (!a) return;
       e.preventDefault(); void open(a.getAttribute("href")!.slice(7), true);
     });
   }
@@ -87,6 +107,7 @@ export function createDetail(ctx: Ctx, host: HTMLElement, hooks: {
     host.innerHTML = "";
     document.body.classList.remove("has-detail");
     hooks.mark("");
+    hooks.shown?.(null, []);
     if (push) hooks.commit(true);
   }
   window.addEventListener("keydown", (e) => { if (e.key === "Escape" && ctx.state.world && !(document.activeElement instanceof HTMLInputElement)) close(true); });

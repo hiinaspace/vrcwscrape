@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import argparse
 import gzip
+import hashlib
 import json
 import re
 import shutil
@@ -145,6 +146,18 @@ def main() -> int:
             )
         if "mailto:hiina@hiina.space" not in t:
             err("about.html has no takedown contact")
+    if (dist / "map").is_dir():
+        ix = json.loads((dist / "map/map.json").read_text())
+        site = json.loads((dist / "data/manifest.json").read_text())
+        if (ix["version"], ix["n"]) != (site["version"], site["n"]):
+            err(
+                "the city map belongs to another data version: its button would not show"
+            )
+        for f, h in ix["hash"].items():
+            p = dist / "map" / f
+            if not p.is_file() or hashlib.sha256(p.read_bytes()).hexdigest()[:16] != h:
+                err(f"map/{f} does not match map.json")
+        ok("map/ matches the data version")
     if (dist / "data/sem").is_dir():
         lic = dist / "data/sem/LICENSE.txt"
         if (

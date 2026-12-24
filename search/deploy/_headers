@@ -29,6 +29,18 @@
   Content-Type: application/octet-stream
   Cache-Control: public, max-age=31536000, immutable, no-transform
 
+# City map: tiles are read with HTTP Range; both files carry ?v=<content hash>. map.json says which data version they belong to.
+/map/city.pmtiles
+  Content-Type: application/octet-stream
+  Cache-Control: public, max-age=31536000, immutable, no-transform
+
+/map/at.bin
+  Content-Type: application/octet-stream
+  Cache-Control: public, max-age=31536000, immutable, no-transform
+
+/map/map.json
+  Cache-Control: public, max-age=300
+
 # The manifest carries the data version: revalidate often. (Detach whatever /data/* added, then set our own.)
 /data/manifest.json
   ! Cache-Control
