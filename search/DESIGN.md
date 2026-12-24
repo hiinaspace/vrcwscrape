@@ -341,12 +341,13 @@ Desktop >= 1024 px: detail panel is a sticky third column; 761-1023 px: right dr
 * **Semantic cache**: `sem/*` fetches go through Cache Storage `vrcw-sem-<manifest.version>` (`assetCache` in data.ts: hit = no network, miss = fetch + put; other-version caches pruned). The toggle probes for every asset URL: all cached = enable at once ("loaded from cache"); missing = confirm dialog; Cache Storage unavailable or throwing = dialog with softer text. All Cache calls are try/catch. Check: `web/test/ui5/launchcheck.mjs <base> chromium|firefox <outdir>`.
 * `_headers`: only *.pages.dev and worldsearch-test.hiina.space are noindex; worldsearch.hiina.space is indexable.
 
-### Map view (beta, branch claude/search-map)
+### Map view (beta)
 * `view=map` in the URL shows the city map with the same search, filters and detail panel; the hash is the map's position (`#zoom/lat/lng`), map view only.
   `web/src/citymap.ts` (MapLibre + PMTiles) is a lazy chunk: the list view loads none of it, only `map/map.json` (330 B).
-* Data: `dist/map/{map.json,city.bin,at.bin}` from mapgen `citymap_tiles.py ... <world_order.parquet> <data version>` (branch claude/city-map), copied by
-  `MAP=<dir> build.sh`. Worlds are numbered by search index, so names, similar worlds and details come from the index. `map.json` names the data version it
-  belongs to: with any other version, or no map, the List/Map switch is not shown. So a weekly refresh without a map build only loses the map.
+* Data: `dist/map/{map.json,city-*.bin,at.bin}` from `mapgen/scripts/citymap_tiles.py ... <world_order.parquet> <data version>`. The weekly refresh
+  makes them (`refresh/citymap.py`); by hand, `MAP=<dir> build.sh`. The tiles are one PMTiles archive cut into 16 MB files (Pages takes 25 MiB each).
+  Worlds are numbered by search index, so names, similar worlds and details come from the index. `map.json` names the data version it belongs to:
+  with any other version, or no map, the List/Map switch is not shown.
 * Search hits are dots (first 5,000 in sort order), names for the rows shown in the sidebar. Worlds at the same position share a building.
 * The sidebar collapses in both views (`localStorage vrcw-side`). Adult-tagged worlds are treated as in the list: nothing is hidden by default.
 * Checks: `node web/test/map/check.mjs <base> <outdir>`. `deploy/mirror.py` copies a live site's data into a dist, to try a page change over the real index.

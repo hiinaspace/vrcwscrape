@@ -50,6 +50,7 @@ WRANGLER = "wrangler@4.151.3"
 SEARCH = Path(__file__).resolve().parents[1]  # <checkout>/search
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import baseline  # noqa: E402  (stdlib only)
+import citymap  # noqa: E402  (stdlib only)
 
 RUN_ID = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
 SECRETS = [
@@ -151,6 +152,7 @@ for k, v in UVENV.items():
 os.environ.setdefault("UV_LINK_MODE", "copy")
 VENV_REFRESH = WORK / "venvs/refresh"
 VENV_BUILD = WORK / "venvs/build"
+VENV_MAP = WORK / "venvs/map"
 
 
 def py(
@@ -335,12 +337,13 @@ def save_hf() -> None:
 
 # ---- phases
 def prep_deps() -> None:
-    with step("deps: caches + uv sync (refresh, build) + npm ci"):
+    with step("deps: caches + uv sync (refresh, build, map) + npm ci"):
         restore_cache(
             "uv",
             _key(
                 (SEARCH / "refresh/uv.lock").read_bytes(),
                 (SEARCH / "build/uv.lock").read_bytes(),
+                (SEARCH / "map/uv.lock").read_bytes(),
             ),
             WORK / "cache/uv",
         )
@@ -349,7 +352,11 @@ def prep_deps() -> None:
             _key((SEARCH / "web/package-lock.json").read_bytes(), WRANGLER.encode()),
             WORK / "cache/npm",
         )
-        for proj, venv in (("refresh", VENV_REFRESH), ("build", VENV_BUILD)):
+        for proj, venv in (
+            ("refresh", VENV_REFRESH),
+            ("build", VENV_BUILD),
+            ("map", VENV_MAP),
+        ):
             sh(
                 ["uv", "sync", "--frozen", "--project", str(SEARCH / proj)],
                 env={"UV_PROJECT_ENVIRONMENT": str(venv)},
@@ -663,6 +670,29 @@ def main() -> int:
                 },
                 tag="[build] ",
             )
+        with step("map: bring last week's city map up to date"):
+            version = json.loads((dist / "data/manifest.json").read_text())["version"]
+            data = build / "mapdata"
+            data.mkdir()
+            for name, src in (
+                ("public-v2.parquet", bpq),
+                ("ids.parquet", build / "emb/ids.parquet"),
+                ("gemma2_full_f16.npy", build / "emb/gemma2_full_f16.npy"),
+            ):
+                (data / name).symlink_to(src)
+            old = citymap.start_from(STATE, lm["version"])
+            say(f"from edition {old.name}, live is {lm['version']}")
+            edition = citymap.update(
+                lambda args, env: py(
+                    args, venv=VENV_MAP, project="map", env=env, tag="[map] "
+                ),
+                old,
+                data,
+                build / "work/world_order.parquet",
+                version,
+                build / "map",
+                dist / "map",
+            )
         with step("gate"):
             rc = py(
                 [
@@ -722,6 +752,8 @@ def main() -> int:
                 f"DRY_RUN done: checked dist tarball at {ddir} (manifest version {man['version']})"
             )
         else:
+            with step("map: keep this edition for next week"):
+                citymap.store(STATE, edition, man["version"], lm["version"])
             pending = {
                 "version": man["version"],
                 "commit": head["hash"],

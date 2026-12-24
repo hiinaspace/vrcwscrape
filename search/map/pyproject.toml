@@ -1,0 +1,9 @@
+[project]
+name = "vrcw-search-map"
+version = "0.1.0"
+description = "What the weekly refresh needs to bring the city map up to date (code: ../../mapgen, on PYTHONPATH)"
+requires-python = ">=3.12,<3.13"
+dependencies = ["numpy>=2", "polars>=1.10", "scipy>=1.12", "shapely>=2.0", "scikit-image>=0.23", "matplotlib>=3.10", "tippecanoe==2.72.0"]
+
+[tool.uv]
+package = false

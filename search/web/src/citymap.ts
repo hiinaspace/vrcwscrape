@@ -84,15 +84,14 @@ function pinText(id: string, source: string, filter: any, color: string): any {
     paint: { "text-color": color, "text-halo-color": "#ffffff", "text-halo-width": 2 } };
 }
 
-/** Tiles by HTTP Range. A server that ignores Range (a bare pages.dev address) sends the whole file: keep it and cut from it. */
-class TileFile implements Source {
+/** One tile file by HTTP Range. A server that ignores Range (a bare pages.dev address) sends the whole file: keep it and cut from it. */
+class Part {
   private whole: Promise<ArrayBuffer> | null = null;
   constructor(private url: string) {}
-  getKey() { return this.url; }
-  async getBytes(offset: number, length: number, signal?: AbortSignal): Promise<RangeResponse> {
+  async bytes(from: number, to: number, signal?: AbortSignal): Promise<ArrayBuffer> {
     if (!this.whole) {
-      const r = await fetch(this.url, { headers: { Range: `bytes=${offset}-${offset + length - 1}` }, signal });
-      if (r.status === 206) return { data: await r.arrayBuffer() };
+      const r = await fetch(this.url, { headers: { Range: `bytes=${from}-${to - 1}` }, signal });
+      if (r.status === 206) return r.arrayBuffer();
       if (!r.ok) throw new Error(`map tiles: HTTP ${r.status}`);
       void r.body?.cancel();
       if (!this.whole) { // one download for all, not tied to one tile's signal
@@ -100,7 +99,20 @@ class TileFile implements Source {
         this.whole.catch(() => (this.whole = null));
       }
     }
-    return { data: (await this.whole!).slice(offset, offset + length) };
+    return (await this.whole!).slice(from, to);
+  }
+}
+/** The archive the parts make when put end to end. */
+class Tiles implements Source {
+  private parts: Part[];
+  constructor(private key: string, urls: string[], private size: number) { this.parts = urls.map((u) => new Part(u)); }
+  getKey() { return this.key; }
+  async getBytes(offset: number, length: number, signal?: AbortSignal): Promise<RangeResponse> {
+    const end = offset + length, reads: Promise<ArrayBuffer>[] = [];
+    for (let k = Math.floor(offset / this.size); k < this.parts.length && k * this.size < end; k++)
+      reads.push(this.parts[k].bytes(Math.max(0, offset - k * this.size), Math.min(this.size, end - k * this.size), signal));
+    const got = await Promise.all(reads);
+    return { data: got.length === 1 ? got[0] : await new Blob(got).arrayBuffer() };
   }
 }
 
@@ -114,7 +126,7 @@ export async function openMap(host: HTMLElement, ix: MapIndex, opts: { hash: str
 
   maplibregl.setWorkerUrl(workerUrl);
   const tiles = new Protocol();
-  tiles.add(new PMTiles(new TileFile(file(ix.tiles))));
+  tiles.add(new PMTiles(new Tiles("city", ix.tiles.map(file), ix.part)));
   maplibregl.addProtocol("pmtiles", tiles.tile);
   const none: any = { type: "FeatureCollection", features: [] };
   const parse = (h: string) => { const m = /^#([\d.]+)\/(-?[\d.]+)\/(-?[\d.]+)$/.exec(h); return m ? { zoom: +m[1], center: [+m[3], +m[2]] as [number, number] } : null; };
@@ -126,7 +138,7 @@ export async function openMap(host: HTMLElement, ix: MapIndex, opts: { hash: str
     attributionControl: { compact: true, customAttribution: "World data: VRChat public listings" },
     localIdeographFontFamily: '"Noto Sans CJK JP", "Hiragino Sans", "Yu Gothic", sans-serif',
     style: { version: 8, sources: {
-      [V]: { type: "vector", url: "pmtiles://" + file(ix.tiles) },
+      [V]: { type: "vector", url: "pmtiles://city" },
       found: { type: "geojson", data: none }, picked: { type: "geojson", data: none },
     }, layers: layers() },
   } as any);

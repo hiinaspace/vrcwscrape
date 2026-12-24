@@ -45,4 +45,9 @@ have changed, and the next run reconciles it. After a deploy outside the job, re
 Gate extras: unchanged Dolt head = successful no-op (exit non-zero when the live data is older than 9 days), count tolerance +-3% per elapsed week
 (max 4), thumbnail coverage >= min(99%, live - 0.5pp), extract drift vs `extract/previous`. Tests: `uv run --no-project --with pytest --with pyarrow
 --with numpy --with pandas --with duckdb==1.5.6 --with pymysql pytest search/refresh/tests -q`.
+City map (`refresh/citymap.py`, environment `search/map`, code `../mapgen`): after `build.sh`, the run takes the edition of the live build from
+`STATE/map/<data version>/`, places the week's new worlds on vacant lots or in shared buildings without moving anyone, and writes `dist/map/`. It takes
+about 75 s. The new edition is stored just before the deploy, so a failed deploy leaves the next run starting from the live one; the last 4 are kept.
+A map that cannot be made fails the run, like the gate: the live site stays as it was. To start over from a hand-made map, put its edition
+(`rows.parquet`, `hybrid.pkl`, `fill/`) in `STATE/map/<version of the live build>/`.
 The browser oracle is not part of the job. Attended: `deploy/serve_headers.py <dist> 4317`, then `cd oracle && uv run python run.py --url http://localhost:4317 --parquet <public-v2.parquet> --dist <dist>`.

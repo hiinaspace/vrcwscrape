@@ -24,7 +24,10 @@ os.environ.update(
 import baseline  # noqa: E402
 import refresh as R  # noqa: E402
 
-HEAD = {"hash": "a" * 32, "time": "2026-10-27T00:22:09Z"}
+RECENT = time.strftime(
+    "%Y-%m-%dT%H:%M:%SZ", time.gmtime(time.time() - 86400)
+)  # a head older than 9 days is a stale one
+HEAD = {"hash": "a" * 32, "time": RECENT}
 LIVE = 1111
 
 
@@ -43,7 +46,7 @@ def rig(monkeypatch):
             {
                 "version": LIVE,
                 "commit": "a" * 32,
-                "commitTime": "2026-10-27T00:22:09Z",
+                "commitTime": RECENT,
                 "deployedAt": "2026-10-28T00:00:00Z",
             }
         )
@@ -161,4 +164,77 @@ def test_thumb_warning_summary_terminates(rig):
     )  # said once more by the summary, not unboundedly
     assert (
         json.loads((R.STATE / "runs" / f"{R.RUN_ID}.json").read_text())["noop"] is True
+    )
+
+
+@pytest.mark.parametrize("gate_rc", [0, 1])
+def test_map_starts_from_the_live_edition_and_is_kept_only_when_deploying(
+    rig, monkeypatch, gate_rc
+):
+    """main() from the extract to the deploy, with every tool replaced: the map step gets this build's files."""
+    st, new_version, calls = R.STATE, 2222, []
+    ex = st / "extract/current"
+    ex.mkdir(parents=True)
+    (ex / "extract.json").write_text(json.dumps(HEAD))
+    for v in (LIVE, LIVE + 5):  # the second was built but never went live
+        (st / f"map/{v}").mkdir(parents=True)
+        (st / f"map/{v}/rows.parquet").write_text(str(v))
+    monkeypatch.setattr(R, "REUSE", True)
+    monkeypatch.setattr(R, "DRY", False)
+    monkeypatch.setattr(R, "save_hf", lambda: None)
+    monkeypatch.setattr(R, "save_cache", lambda name: None)
+    monkeypatch.setattr(R, "live_manifest", lambda: {"version": new_version})
+    monkeypatch.setattr(
+        R.subprocess,
+        "run",
+        lambda *a, **k: type("P", (), {"returncode": 0, "stdout": "0\n"}),
+    )
+    monkeypatch.setattr(baseline, "write_pending", lambda *a, **k: None)
+    monkeypatch.setattr(baseline, "promote", lambda s: log_deploy.append("promoted"))
+    log_deploy: list[str] = []
+
+    def sh(cmd, env=None, **k):
+        if cmd[0] == "bash":
+            data = Path(env["DIST"]) / "data"
+            data.mkdir(parents=True)
+            (data / "manifest.json").write_text(json.dumps({"version": new_version}))
+        elif cmd[0] == "tar":
+            Path(cmd[2]).write_bytes(b"")
+        elif "deploy" in cmd:
+            assert (st / f"map/{new_version}/rows.parquet").exists()
+            log_deploy.append("deployed")
+        return 0
+
+    def py(args, venv=None, project="refresh", env=None, **k):
+        name = Path(args[0]).name
+        calls.append(name)
+        if name == "citymap_update.py":
+            old, data, out = map(Path, args[1:4])
+            assert old == st / f"map/{LIVE}" and project == "map"
+            assert {p.name for p in data.iterdir()} == {
+                "public-v2.parquet",
+                "ids.parquet",
+                "gemma2_full_f16.npy",
+            }
+            assert (data / "public-v2.parquet").readlink() == ex / "public-v2.parquet"
+            assert env["PYTHONPATH"].endswith("mapgen/src")
+            out.mkdir()
+            (out / "rows.parquet").write_text("new")
+        elif name == "citymap_tiles.py":
+            assert args[-2].endswith("work/world_order.parquet")
+            assert args[-1] == str(new_version)
+            (Path(args[5]).parent / "map.json").write_text("{}")
+        elif name == "gate.py":
+            dist = Path(args[args.index("--dist") + 1])
+            assert (dist / "map/map.json").exists()
+            return gate_rc
+        return 0
+
+    monkeypatch.setattr(R, "sh", sh)
+    monkeypatch.setattr(R, "py", py)
+    assert R.main() == gate_rc
+    assert calls[-3:] == ["citymap_update.py", "citymap_tiles.py", "gate.py"]
+    kept = (st / f"map/{new_version}").exists()
+    assert (kept, log_deploy) == (
+        (True, ["deployed", "promoted"]) if gate_rc == 0 else (False, [])
     )

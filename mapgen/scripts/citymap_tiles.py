@@ -9,8 +9,9 @@ so a web map library can show it without a custom projection.
 With the last two it writes the map for the search site: worlds are numbered in the
 site's index order (its ``build_index.py`` writes that file), carry no more than their
 label needs, and ``x`` marks those tagged adult or sexual. ``at.bin`` (every world's
-position) and ``map.json`` go beside the tiles, which are renamed to ``.bin``:
-Cloudflare serves byte ranges only of file types it caches, and .pmtiles is not one.
+position) and ``map.json`` go beside the tiles, which are cut into ``city-0.bin``,
+``city-1.bin`` and so on: Cloudflare Pages takes files up to 25 MiB, and serves byte
+ranges only of file types it caches, which .pmtiles is not.
 """
 
 import hashlib
@@ -31,6 +32,7 @@ from scipy.spatial import KDTree
 from mapgen.citymap import draw
 
 M = 111319.49079327358  # metres per degree at the equator
+PART = 16_000_000  # bytes of tiles in one file for the search site
 net_pkl, fill_dir, worlds, names_json, out = map(Path, sys.argv[1:6])
 order, version = (Path(sys.argv[6]), int(sys.argv[7])) if sys.argv[6:] else (None, 0)
 tmp = out.with_suffix(".layers")
@@ -223,7 +225,12 @@ subprocess.run(
 shutil.rmtree(tmp)
 tick(f"{out} {out.stat().st_size / 1e6:.1f} MB")
 if order:
-    out = out.rename(out.with_suffix(".bin"))
+    whole = out.read_bytes()
+    out.unlink()
+    parts = []
+    for i in range(0, len(whole), PART):
+        parts.append(f"{out.stem}-{len(parts)}.bin")
+        (out.parent / parts[-1]).write_bytes(whole[i : i + PART])
     # everyone's position as two 16-bit numbers across the map, all x then all y
     where = np.empty((len(everyone), 2))
     for p, q in zip(at, homes["all"].to_list(), strict=True):
@@ -233,12 +240,13 @@ if order:
     (out.parent / "at.bin").write_bytes(grid.T.tobytes())
     files = {
         f: hashlib.sha256((out.parent / f).read_bytes()).hexdigest()[:16]
-        for f in (out.name, "at.bin")
+        for f in (*parts, "at.bin")
     }
     index = {
         "version": version,
         "n": len(everyone),
-        "tiles": out.name,
+        "tiles": parts,
+        "part": PART,
         "bounds": [*(lo / M).tolist(), *(hi / M).tolist()],
         "land": [v / M for v in t.land.bounds],
         "hash": files,
