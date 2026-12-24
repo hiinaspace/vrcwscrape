@@ -355,10 +355,10 @@ def _fill_cell(job) -> dict:
     out["districts"] = [back(g) for g in ds]
     out["lots"] = [
         dict(
-            row=int(q.world_id) if q.world_id else -1,
+            row=max(int(q.world_id), -1) if q.world_id else -1,
             lot=back(q.lot),
             pad=back(_modest(q.footprint) if q.kind == "lot" else q.footprint),
-            kind=q.kind,
+            kind="vacant" if q.world_id and int(q.world_id) < 0 else q.kind,
         )
         for q in out["lots"]
     ]
@@ -375,10 +375,13 @@ def fill(
     mass: float = 18.0,
     workers: int = 8,
     known: dict | None = None,
+    spare: np.ndarray | None = None,
 ):
     """Run every cell; worlds outside all cells join the nearest one.
 
     ``known`` maps ``cell_key`` to a finished result, which is used as it is.
+    ``spare`` is how many vacant lots to lay out in each cell, beside its worlds, so
+    that later worlds find room without moving anyone.
     """
     tree = STRtree(cs)
     near = tree.query_nearest(shapely.points(xy), all_matches=False)
@@ -403,22 +406,35 @@ def fill(
         gy, gx = np.mgrid[: d.shape[0], : d.shape[1]]
         h = t.cell / 3
         inside = shapely.contains_xy(c, x0 + (gx + 0.5) * h, y0 + (gy + 0.5) * h)
+        pts = np.c_[xy[m], m, visits[m]]
+        extra = int(spare[i]) if spare is not None and len(m) else 0
+        if extra:
+            rng = np.random.default_rng(int(m[0]))
+            at = xy[rng.choice(m, extra)] + rng.normal(0, 15, (extra, 2))
+            at = at[shapely.contains_xy(c, at[:, 0], at[:, 1])]
+            ghosts = np.c_[at, -1 - np.arange(len(at)), np.zeros(len(at))]
+            pts = np.vstack([pts, ghosts])
         total = d[inside].sum() * (h / UNIT) ** 2
         if total > 0:
-            d = d * np.float32(len(m) / total)
+            d = d * np.float32(len(pts) / total)
         # countryside gets smaller blocks, or its few streets lie far from most worlds
         sparse = len(m) / (c.area / 1e6) < 250
         per = min(mass, 8.0) if sparse else mass
-        jobs.append(
-            (i, c, b[0], b[1], d, x0, y0, t.cell / 3, np.c_[xy[m], m, visits[m]], per)
-        )
-    keys = {j[0]: cell_key(j[1], j[8][:, 2]) for j in jobs}
+        jobs.append((i, c, b[0], b[1], d, x0, y0, t.cell / 3, pts, per))
+    keys = {j[0]: cell_key(j[1], j[8][j[8][:, 2] >= 0, 2]) for j in jobs}
     kept = [{**known[k], "i": i} for i, k in keys.items() if known and k in known]
     have = {r["i"] for r in kept}
     jobs = [j for j in jobs if j[0] not in have]
     jobs.sort(key=lambda j: -len(j[8]))
     with ProcessPoolExecutor(workers) as ex:
         return kept + list(ex.map(_fill_cell, jobs, chunksize=1))
+
+
+def spare_lots(have: np.ndarray, recent: np.ndarray, share: float = 0.3) -> np.ndarray:
+    """Vacant lots per cell: a sixth of them everywhere by size, the rest where worlds
+    arrived in the last year. The year-long replay favoured this split."""
+    grow = recent / max(recent.sum(), 1) * have.sum()
+    return np.round(share * (have / 6 + grow * 5 / 6)).astype(int)
 
 
 def cell_key(cell: sg.Polygon, rows: np.ndarray) -> tuple[bytes, bytes]:

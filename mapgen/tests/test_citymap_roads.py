@@ -6,7 +6,7 @@ import numpy as np
 import shapely
 import shapely.geometry as sg
 
-from mapgen.citymap.fill import _cut, _pieces, fill
+from mapgen.citymap.fill import _cut, _pieces, fill, spare_lots
 from mapgen.citymap.roads import (
     bad_ends,
     build_net,
@@ -261,3 +261,25 @@ def test_meander_keeps_junctions_joined():
 def test_triangles_are_told_from_blocks():
     tri = sg.Polygon([(0, 0), (400, 0), (0, 400)])
     assert triangular([tri, sg.box(0, 0, 400, 200)]).tolist() == [True, False]
+
+
+def test_spare_lots_are_laid_beside_worlds_and_nobody_loses_a_home():
+    rng = np.random.default_rng(0)
+    xy = rng.uniform((1000, 1000), (1400, 1300), (60, 2))
+    res = fill(
+        _flat(),
+        [sg.box(950, 950, 1450, 1350)],
+        xy,
+        np.ones(60),
+        workers=1,
+        spare=np.array([18]),
+    )
+    rows = [q["row"] for q in res[0]["lots"] if q["kind"] == "lot"]
+    assert sorted(rows) == list(range(60))
+    vacant = [q for q in res[0]["lots"] if q["kind"] == "vacant"]
+    assert 14 <= len(vacant) <= 18 and all(q["row"] == -1 for q in vacant)
+
+
+def test_spare_lots_go_mostly_where_the_map_grows():
+    per = spare_lots(np.array([1000, 1000]), np.array([90, 10]))
+    assert per.sum() == 600 and per[0] > 4 * per[1]

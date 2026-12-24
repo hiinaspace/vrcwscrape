@@ -82,7 +82,8 @@ side = side[shapely.length(side) > 3]
 write("streets", side, [{}] * len(side), 12)
 
 lots = pl.read_parquet(fill_dir / "lots.parquet")
-green = lots.filter(pl.col("kind") != "lot")
+# a vacant lot, kept for a later world, stays bare ground
+green = lots.filter(~pl.col("kind").is_in(["lot", "vacant"]))
 g = shapely.from_wkb(green["lot"])
 g = g[shapely.area(g) > 60]
 write("parks", g, [{}] * len(g), 12)

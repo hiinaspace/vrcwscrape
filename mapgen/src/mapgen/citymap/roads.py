@@ -886,7 +886,7 @@ def tie_loose_ends(net: Net, reach: float = 45.0) -> Net:
     net = planarize(lines, net.cls, snap=2.0)
     g = nx.Graph()
     g.add_edges_from(net.ends)
-    main = set(max(nx.connected_components(g), key=len))
+    main = max([set(c) for c in nx.connected_components(g)], key=len)
     keep = [i for i, (a, _) in enumerate(net.ends) if a in main]
     return build_net([net.lines[i] for i in keep], [net.cls[i] for i in keep])
 

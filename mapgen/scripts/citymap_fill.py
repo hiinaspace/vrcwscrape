@@ -1,9 +1,13 @@
 """Fill every cell of a road graph with streets and lots; write two parquet tables.
 
-    uv run python scripts/citymap_fill.py <src> <style> <out> <workers> [previous fill]
+    uv run python scripts/citymap_fill.py <src> <style> <out> <workers> \\
+        [previous fill or -] [worlds.parquet]
 
 With a previous fill (its folder also holds the ``<style>.pkl`` it was made from), cells
 whose outline and worlds are unchanged are copied, not computed again.
+With a table of worlds (``created_at``, in edition row order) spare lots are laid out,
+mostly where worlds arrived in the last year. Do not mix the two: a copied cell keeps
+the lots it had.
 """
 
 import pickle
@@ -29,7 +33,7 @@ xy, visits = np.load(src / "xy.npy"), np.load(src / "visits.npy")
 cs = fill.cells(t, net)
 t0 = time.time()
 known = {}
-if len(sys.argv) > 5:
+if len(sys.argv) > 5 and sys.argv[5] != "-":
     prev = Path(sys.argv[5])
     t_old, net_old, _, _ = pickle.loads((prev / f"{style}.pkl").read_bytes())
     lots_of, blocks_of = {}, {}
@@ -52,7 +56,20 @@ if len(sys.argv) > 5:
             "err": None,
             "s": 0.0,
         }
-res = fill.fill(t, cs, xy, visits, workers=int(workers), known=known)
+spare = None
+if len(sys.argv) > 6:
+    made = pl.read_parquet(sys.argv[6], columns=["created_at"])["created_at"]
+    made = made.to_numpy().astype("datetime64[s]")
+    near = shapely.STRtree(cs).query_nearest(shapely.points(xy), all_matches=False)
+    who = np.zeros(len(xy), int)
+    who[near[0]] = near[1]
+    late = made > np.nanmax(made) - np.timedelta64(365, "D")
+    spare = fill.spare_lots(
+        np.bincount(who, minlength=len(cs)),
+        np.bincount(who[late], minlength=len(cs)),
+    )
+    print("spare lots", spare.sum(), "most in one cell", spare.max())
+res = fill.fill(t, cs, xy, visits, workers=int(workers), known=known, spare=spare)
 print("cells computed", sum(r["s"] > 0 for r in res), "copied", len(res), "total")
 lots = [
     (r["i"], q["row"], q["kind"], q["lot"], q["pad"]) for r in res for q in r["lots"]
