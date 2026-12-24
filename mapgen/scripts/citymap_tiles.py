@@ -100,10 +100,19 @@ homes = (
 d = d[homes["row"].to_numpy()]
 pads = shapely.from_wkb(homes["pad"])
 crowd = homes["all"].list.len().to_numpy()
-big = np.flatnonzero(crowd > 1)  # a shared building fills its lot
-grown = shapely.buffer(shapely.from_wkb(homes["lot"][big]), -1.5)
-fits = shapely.area(grown) < 60.0**2
-pads[big[fits]] = shapely.union(pads[big[fits]], grown[fits])
+big = np.flatnonzero(crowd > 1)  # a shared building is larger, within its lot
+lot = shapely.from_wkb(homes["lot"][big])
+grown = shapely.intersection(
+    shapely.buffer(lot, -1.5), shapely.buffer(pads[big], 6.0, join_style="mitre")
+)
+tree = shapely.STRtree(pads)
+for i, q in enumerate(big):  # keep clear of a house built beside it later
+    near = tree.query(grown[i], predicate="intersects")
+    near = near[near != q]
+    if len(near):
+        grown[i] = grown[i].difference(shapely.union_all(pads[near]).buffer(2.0))
+grown = shapely.union(pads[big], grown)
+pads[big] = [max(shapely.get_parts(g), key=lambda p: p.area) for g in grown]
 tick(f"{len(big)} shared buildings, the biggest holds {crowd.max()}")
 # slivers vanish when a tile rounds its coordinates; give every world a visible building
 b = shapely.bounds(pads)
@@ -115,12 +124,6 @@ tower = [
     for r, q in zip(homes["row"].to_list(), homes["all"].to_list(), strict=True)
 ]
 write("homes", pads, tower, 14)
-write(
-    "towers",
-    shapely.point_on_surface(pads[big]),
-    [{k: v for k, v in tower[i].items() if k != "all"} for i in big],
-    14,
-)
 
 # A world's name first shows at the zoom where it is the most visited one around it.
 at = shapely.get_coordinates(shapely.centroid(pads))
@@ -137,14 +140,15 @@ for z in range(15, 11, -1):
     first[alive[best == rank[alive]]] = z
 first = np.minimum(first, 15)
 props = [
-    {"r": r, "id": w, "n": n, "a": a, "v": v, "k": k}
-    for r, w, n, a, v, k in zip(
+    {"r": r, "id": w, "n": n, "a": a, "v": v, "k": k} | ({"w": c} if c > 1 else {})
+    for r, w, n, a, v, k, c in zip(
         homes["row"].to_list(),
         d["world_id"].to_list(),
         d["name"].to_list(),
         d["author_name"].to_list(),
         d["visits"].to_list(),
         rank.tolist(),
+        crowd.tolist(),
         strict=True,
     )
 ]

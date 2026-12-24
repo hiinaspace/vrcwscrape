@@ -6,7 +6,16 @@ import numpy as np
 import shapely
 import shapely.geometry as sg
 
-from mapgen.citymap.fill import _cut, _pieces, fill, spare_lots
+from mapgen.citymap.fill import (
+    ROOM_M2,
+    TINY_M2,
+    UNIT,
+    _cut,
+    _lots,
+    _pieces,
+    fill,
+    spare_lots,
+)
 from mapgen.citymap.roads import (
     bad_ends,
     build_net,
@@ -22,7 +31,7 @@ from mapgen.citymap.roads import (
     tie_loose_ends,
     trim_ends,
 )
-from mapgen.citymap.settle import settle
+from mapgen.citymap.settle import gaps, settle
 from mapgen.citymap.shapes import triangular
 from mapgen.citymap.terrain import Terrain
 
@@ -292,3 +301,34 @@ def test_newcomers_take_the_nearest_free_lot_then_share():
     took = settle(want, np.zeros(5, int), lots, reach=150.0)
     assert took.tolist() == [1, 0, -1, -1, -1]
     assert settle(want, np.zeros(5, int), np.empty((0, 2))).tolist() == [-1] * 5
+
+
+def test_neighbours_share_when_a_block_is_too_small():
+    rng = np.random.default_rng(1)
+    block = shapely.box(0, 0, 4, 2)  # 100 by 50 m
+    pts = np.c_[rng.uniform(0, 100, 200), rng.uniform(0, 50, 200), np.arange(200)]
+    pts = np.c_[pts, rng.integers(0, 99, 200)]
+    ghosts = np.c_[pts[:20, :2], -1.0 - np.arange(20), np.zeros(20)]
+    lots = _lots(block, 0, np.vstack([pts, ghosts]), 0.0, 0.0)
+    rows = [int(q.world_id) for q in lots if q.world_id]
+    assert sorted(rows) == list(range(200))  # everyone once, no vacant lots
+    size = {q.lot.wkb: q.lot.area * UNIT**2 for q in lots if q.world_id}
+    assert len(size) <= 5000 / ROOM_M2
+    assert np.mean(np.array(list(size.values())) < TINY_M2) <= 0.05
+
+
+def test_a_roomy_block_shares_nothing():
+    pts = np.array([[20.0, 20, 0, 5], [60, 25, 1, 5], [90, 30, 2, 5]])
+    lots = _lots(shapely.box(0, 0, 4, 2), 0, pts, 0.0, 0.0)
+    assert len({q.lot.wkb for q in lots if q.world_id}) == 3
+
+
+def test_gaps_are_beside_the_house_along_the_street():
+    block = shapely.box(0, 0, 200, 200)
+    lots = np.array([shapely.box(0, 0, 60, 100), shapely.box(60, 0, 78, 100)], object)
+    pads = np.array([shapely.box(25, 4, 36, 16), shapely.box(63, 4, 74, 16)], object)
+    new, on = gaps(pads, lots, np.array([block], object))
+    assert len(new) >= 2 and set(on) == {0}  # the narrow lot has no room
+    for g in new:
+        assert lots[0].contains(g) and g.distance(pads[0]) >= 4.9
+        assert g.bounds[1] == 4  # same distance from the street

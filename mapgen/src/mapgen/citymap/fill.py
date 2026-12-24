@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import time
 from concurrent.futures import ProcessPoolExecutor
+from dataclasses import replace
 
 import numpy as np
 import polars as pl
@@ -301,6 +302,65 @@ def _streets(poly, field, mass) -> tuple[list[sg.Polygon], str | None]:
     return [poly], err
 
 
+ROOM_M2 = 120.0  # ground a building needs, on average over its block
+TINY_M2 = 45.0  # a lot smaller than this cannot be drawn as a house
+
+
+def households(xy: np.ndarray, k: int) -> np.ndarray:
+    """Split points into ``k`` groups of neighbours, as even in size as they can be."""
+    out = np.zeros(len(xy), int)
+    todo, done = [(np.arange(len(xy)), min(k, len(xy)))], 0
+    while todo:
+        m, n = todo.pop()
+        if n <= 1:
+            out[m] = done
+            done += 1
+            continue
+        axis = np.argmax(np.ptp(xy[m], axis=0))
+        m = m[np.argsort(xy[m, axis], kind="stable")]
+        cut = round(len(m) * (n // 2) / n)
+        todo += [(m[:cut], n // 2), (m[cut:], n - n // 2)]
+    return out
+
+
+def _lots(block, d: int, pts: np.ndarray, ox: float, oy: float) -> list:
+    """Lots of one block. Where it cannot give every world a lot of a sensible size,
+    neighbours share a building; vacant lots are the first to go."""
+    room = max(int(block.area * UNIT**2 / ROOM_M2), 1)
+    real, ghost = pts[pts[:, 2] >= 0], pts[pts[:, 2] < 0]
+    if not len(real):
+        return []
+    for _ in range(5):
+        k = min(room, len(real))
+        who = households(real[:, :2], k)
+        # the most visited world of a building stands for it
+        o = np.lexsort((-real[:, 3], who))
+        lead = real[o[np.r_[True, np.diff(who[o]) > 0]]]
+        p = np.vstack([lead, ghost[: room - k]])
+        f = pl.DataFrame(
+            {
+                "world_id": [str(int(v)) for v in p[:, 2]],
+                "x": (p[:, 0] - ox) / UNIT,
+                "y": (p[:, 1] - oy) / UNIT,
+                "visits": p[:, 3].astype(int),
+                "assigned": ["direct"] * len(p),
+            }
+        )
+        lots = r1_lots.build_lots(block, d, f, meters_per_unit=UNIT)
+        size = [q.lot.area * UNIT**2 for q in lots if q.world_id]
+        tiny = sum(v < TINY_M2 for v in size)
+        if room == 1 or tiny <= 0.03 * len(size):
+            break
+        room = max(int(0.75 * min(room, len(p))), 1)
+    home = {int(q.world_id): q for q in lots if q.world_id}
+    for i, r in enumerate(lead[:, 2]):
+        q = home.get(int(r))
+        if q is not None:
+            rest = real[who == i, 2]
+            lots += [replace(q, world_id=str(int(v))) for v in rest if v != r]
+    return lots
+
+
 def _fill_cell(job) -> dict:
     i, cell, ox, oy, dens, x0, y0, dc, pts, mass = job
     t0 = time.time()
@@ -335,17 +395,8 @@ def _fill_cell(job) -> dict:
             m = np.flatnonzero(who == d)
             if not len(m):
                 continue
-            f = pl.DataFrame(
-                {
-                    "world_id": [str(int(v)) for v in pts[m, 2]],
-                    "x": (pts[m, 0] - ox) / UNIT,
-                    "y": (pts[m, 1] - oy) / UNIT,
-                    "visits": pts[m, 3].astype(int),
-                    "assigned": ["direct"] * len(m),
-                }
-            )
             try:
-                out["lots"] += r1_lots.build_lots(dp, d, f, meters_per_unit=UNIT)
+                out["lots"] += _lots(dp, d, pts[m], ox, oy)
             except Exception as e:  # noqa: BLE001
                 out["err"] = f"lots {type(e).__name__}: {e}"
 

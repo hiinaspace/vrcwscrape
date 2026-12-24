@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import numpy as np
+import shapely
+import shapely.affinity as sa
 from scipy.spatial import KDTree
 
 
@@ -28,3 +30,44 @@ def settle(
             j = js[np.argmin(((lots[js] - want[i]) ** 2).sum(1))]
             out[i], free[j] = j, False
     return out
+
+
+GAP_M = 5.0  # between neighbouring houses
+
+
+def gaps(
+    pads: np.ndarray, lots: np.ndarray, blocks: np.ndarray, most: int = 3
+) -> tuple[np.ndarray, np.ndarray]:
+    """Room for another house beside each house, on the same lot and along the street.
+
+    Returns the new footprints and the index of the lot each one is on. A new house is
+    a copy of the one next to it, moved sideways, so it keeps the line of the street.
+    """
+    tree = shapely.STRtree(blocks)
+    mid = shapely.centroid(pads)
+    near = np.zeros(len(pads), int)
+    i, j = tree.query_nearest(mid, all_matches=False)
+    near[i] = j
+    out, on = [], []
+    for k in np.flatnonzero(shapely.area(lots) > 2.5 * shapely.area(pads)):
+        ring = blocks[near[k]].exterior
+        c = np.array(mid[k].coords[0])
+        front = np.array(ring.interpolate(ring.project(mid[k])).coords[0]) - c
+        box = shapely.get_coordinates(shapely.minimum_rotated_rectangle(pads[k]))
+        if len(box) < 4 or np.hypot(*front) < 1e-6:
+            continue
+        e = np.diff(box[:3], axis=0)
+        size = np.hypot(*e.T)
+        if size.min() < 5.0:  # a sliver is no model for a house
+            continue
+        side = np.argmin(np.abs(e @ front) / size)
+        step = e[side] * (1 + GAP_M / size[side])
+        yard = shapely.buffer(lots[k], -1.0)
+        for way in (1, -1):
+            for n in range(1, most + 1):
+                g = sa.translate(pads[k], *(way * n * step))
+                if not yard.contains(g):
+                    break
+                out.append(g)
+                on.append(k)
+    return np.array(out, object), np.array(on, int)

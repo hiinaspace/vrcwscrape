@@ -6,8 +6,9 @@
 With a previous fill (its folder also holds the ``<style>.pkl`` it was made from), cells
 whose outline and worlds are unchanged are copied, not computed again.
 With a table of worlds (``created_at``, in edition row order) spare lots are laid out,
-mostly where worlds arrived in the last year. Do not mix the two: a copied cell keeps
-the lots it had.
+mostly where worlds arrived in the last year. A copied cell keeps the lots it had,
+vacant ones too, so use both only when the previous fill had the same spare lots. Cells
+with lots too small for a house are always computed again.
 """
 
 import pickle
@@ -48,6 +49,10 @@ if len(sys.argv) > 5 and sys.argv[5] != "-":
         blocks_of.setdefault(i, []).append(g)
     for i, c in enumerate(fill.cells(t_old, net_old)):
         ls = lots_of.get(i, [])
+        if any(
+            x["kind"] in ("lot", "vacant") and x["lot"].area < fill.TINY_M2 for x in ls
+        ):
+            continue
         rows = np.array([x["row"] for x in ls if x["row"] >= 0], np.int64)
         known[fill.cell_key(c, rows)] = {
             "lots": ls,

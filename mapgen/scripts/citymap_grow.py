@@ -17,7 +17,7 @@ import numpy as np
 import polars as pl
 import shapely
 
-from mapgen.citymap.settle import settle
+from mapgen.citymap.settle import gaps, settle
 
 src, worlds, near_f, out = map(Path, sys.argv[1:5])
 years = int(sys.argv[5]) if len(sys.argv) > 5 else 1
@@ -28,7 +28,19 @@ made = made.to_numpy().astype("datetime64[s]")
 homes = lots.filter(pl.col("row") >= 0).sort("row")
 vacant = lots.filter(pl.col("kind") == "vacant")
 at = shapely.get_coordinates(shapely.centroid(shapely.from_wkb(homes["pad"])))
-spare = shapely.get_coordinates(shapely.centroid(shapely.from_wkb(vacant["lot"])))
+blocks = shapely.from_wkb(pl.read_parquet(src / "fill/districts.parquet")["geom"])
+single = homes.unique("pad", keep="first", maintain_order=True)
+beside, on = gaps(
+    shapely.from_wkb(single["pad"]), shapely.from_wkb(single["lot"]), blocks
+)
+infill = single[on].with_columns(
+    pl.Series("pad", shapely.to_wkb(beside).tolist(), dtype=pl.Binary),
+    pl.lit(-1, dtype=lots.schema["row"]).alias("row"),
+    pl.lit("vacant").alias("kind"),
+)
+print(f"vacant lots {len(vacant)}, gaps beside houses {len(infill)}")
+vacant = pl.concat([vacant, infill])
+spare = shapely.get_coordinates(shapely.centroid(shapely.from_wkb(vacant["pad"])))
 late = np.flatnonzero(made > np.nanmax(made) - np.timedelta64(365, "D"))
 late = late[np.argsort(made[late], kind="stable")]
 near = np.fromfile(near_f, "<u4").reshape(len(at), -1)[late]
@@ -41,18 +53,19 @@ own = took >= 0
 rows = pl.Series("row", late, dtype=lots.schema["row"])
 moved = vacant[took[own]].with_columns(rows.filter(own), pl.lit("lot").alias("kind"))
 shared = homes[host[~own]].with_columns(rows.filter(~own))
-full = np.setdiff1d(np.arange(len(vacant)), took[own])
+full = np.setdiff1d(np.arange(len(vacant) - len(infill)), took[own])
 grown = pl.concat(
     [homes, moved, shared, vacant[full], lots.filter(pl.col("kind") == "greenspace")]
 )
 grown.write_parquet(out / "lots.parquet")
 (out / "districts.parquet").write_bytes((src / "fill/districts.parquet").read_bytes())
-n = 1 + np.bincount(host[~own], minlength=len(homes))
+_, b = np.unique(homes["pad"].to_numpy(), return_inverse=True)
+n = np.bincount(b) + np.bincount(b[host[~own]], minlength=b.max() + 1)
 print(
     f"newcomers {len(late)}, own lot {own.sum()}, sharing {(~own).sum()}"
     f" ({(~own).mean():.0%}) in {(n > 1).sum()} buildings; lots left {len(full)}"
 )
 print(
     f"biggest {n.max()}, over 5 worlds {(n > 5).sum()}, over 10 {(n > 10).sum()};"
-    f" biggest at rows {np.argsort(-n)[:6].tolist()}"
+    f" gaps used {(took >= len(vacant) - len(infill)).sum()}"
 )

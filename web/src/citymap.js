@@ -27,6 +27,10 @@ const road = (cls, part, color, width) => ({
   layout: { "line-cap": "round", "line-join": "round", "line-sort-key": 1 },
   paint: { "line-color": color, "line-width": width },
 });
+/** A world's name, and how many more share its building from `least` worlds up. */
+const named = (least) => ["case", [">=", ["coalesce", ["get", "w"], 1], least],
+  ["format", ["get", "n"], {}, "\n", {}, ["concat", "+", ["to-string", ["-", ["get", "w"], 1]], " more"], { "font-scale": 0.8, "text-color": "#7a5c36" }],
+  ["format", ["get", "n"], {}]];
 const text = (id, layer, layout, paint = {}, more = {}) => ({
   id, type: "symbol", source, "source-layer": layer,
   layout: { "text-font": ["Noto Sans"], "text-field": ["get", "n"], "text-padding": 6, "symbol-sort-key": ["get", "k"], ...layout },
@@ -56,8 +60,7 @@ const map = new maplibregl.Map({
       { id: "streets", type: "line", source, "source-layer": "streets", layout: { "line-cap": "round" }, paint: { "line-color": "#ffffff", "line-width": metres(8, [[12, 0.3], [13, 0.8]]) } },
       ...ROADS.map(([c, line, , m, low]) => road(c, "case", line, wider(metres(m, low)))),
       ...ROADS.map(([c, , face, m, low]) => road(c, "face", face, metres(m, low))),
-      text("world-names", "worlds", { "text-size": ["interpolate", ["linear"], ["zoom"], 12, 10.5, 17, 14], "text-max-width": 9 }, {}, { minzoom: 12.5 }),
-      text("tower-counts", "towers", { "text-field": ["concat", ["get", "w"], " worlds"], "text-size": 11, "text-offset": [0, 1.3] }, { "text-color": "#6b5d4c" }, { minzoom: 15.5, filter: ["any", [">=", ["get", "w"], 5], [">=", ["zoom"], 17.5]] }),
+      text("world-names", "worlds", { "text-field": ["step", ["zoom"], named(5), 17.5, named(2)], "text-size": ["interpolate", ["linear"], ["zoom"], 12, 10.5, 17, 14], "text-max-width": 9 }, {}, { minzoom: 12.5 }),
       text("place-names", "places", {
         "text-size": ["interpolate", ["linear"], ["zoom"], 8, ["case", ["<", ["get", "k"], 10], 14, 11], 13, ["case", ["<", ["get", "k"], 10], 24, 19]],
         "text-letter-spacing": 0.02,
@@ -142,14 +145,14 @@ async function pick(row, fly, all) {
 }
 window.__pick = pick; // for the screenshot tool
 
-const clickable = ["near-dots", "near-names", "world-names", "tower-counts", "homes"];
+const clickable = ["near-dots", "near-names", "world-names", "homes"];
 map.on("click", (e) => {
   const { x, y } = e.point;
   const near = matchMedia("(pointer: coarse)").matches ? 12 : 4; // forgive a near miss
   const hit = map.queryRenderedFeatures(e.point, { layers: clickable })[0]
     ?? map.queryRenderedFeatures([[x - near, y - near], [x + near, y + near]], { layers: clickable })[0];
   if (!hit) return;
-  // a name or a count stands for its building, which knows everyone inside
+  // a name stands for its building, which knows everyone inside
   const home = map.queryRenderedFeatures({ layers: ["homes"] }).find((f) => f.properties.r === hit.properties.r && f.properties.all);
   pick(hit.properties.r, false, home && JSON.parse(home.properties.all));
 });
