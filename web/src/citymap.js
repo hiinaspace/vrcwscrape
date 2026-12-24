@@ -31,6 +31,10 @@ const road = (cls, part, color, width) => ({
 const named = (least) => ["case", [">=", ["coalesce", ["get", "w"], 1], least],
   ["format", ["get", "n"], {}, "\n", {}, ["concat", "+", ["to-string", ["-", ["get", "w"], 1]], " more"], { "font-scale": 0.8, "text-color": "#7a5c36" }],
   ["format", ["get", "n"], {}]];
+/** A place's name, with its name in the local language below. */
+const local = ["case", ["has", "l"],
+  ["format", ["get", "n"], {}, "\n", {}, ["get", "l"], { "font-scale": 0.75 }],
+  ["format", ["get", "n"], {}]];
 const text = (id, layer, layout, paint = {}, more = {}) => ({
   id, type: "symbol", source, "source-layer": layer,
   layout: { "text-font": ["Noto Sans"], "text-field": ["get", "n"], "text-padding": 6, "symbol-sort-key": ["get", "k"], ...layout },
@@ -38,6 +42,7 @@ const text = (id, layer, layout, paint = {}, more = {}) => ({
   ...more,
 });
 
+const linked = location.hash !== ""; // the map writes its own position there at once
 const map = new maplibregl.Map({
   container: "map",
   hash: true,
@@ -60,21 +65,31 @@ const map = new maplibregl.Map({
       { id: "streets", type: "line", source, "source-layer": "streets", layout: { "line-cap": "round" }, paint: { "line-color": "#ffffff", "line-width": metres(8, [[12, 0.3], [13, 0.8]]) } },
       ...ROADS.map(([c, line, , m, low]) => road(c, "case", line, wider(metres(m, low)))),
       ...ROADS.map(([c, , face, m, low]) => road(c, "face", face, metres(m, low))),
-      text("world-names", "worlds", { "text-field": ["step", ["zoom"], named(5), 17.5, named(2)], "text-size": ["interpolate", ["linear"], ["zoom"], 12, 10.5, 17, 14], "text-max-width": 9 }, {}, { minzoom: 12.5 }),
+      text("world-names", "worlds", { "text-field": ["step", ["zoom"], named(5), 17.5, named(2)], "text-size": ["interpolate", ["linear"], ["zoom"], 12, 10.5, 17, 14], "text-max-width": 9 }, {}, { minzoom: 12.5, filter: ["<=", ["get", "f"], ["zoom"]] }),
+      text("hood-names", "places", {
+        "text-field": local, "text-size": ["interpolate", ["linear"], ["zoom"], 12.5, 12, 16, 16],
+        "text-letter-spacing": 0.06, "text-max-width": 8, "text-padding": 14,
+      }, { "text-color": "#5b6b86", "text-halo-width": 2 }, { minzoom: 12.6, maxzoom: 16.6, filter: ["==", ["get", "t"], "hood"] }),
       text("place-names", "places", {
+        "text-field": ["step", ["zoom"], ["get", "n"], 10.5, local],
         "text-size": ["interpolate", ["linear"], ["zoom"], 8, ["case", ["<", ["get", "k"], 10], 14, 11], 13, ["case", ["<", ["get", "k"], 10], 24, 19]],
         "text-letter-spacing": 0.02,
-      }, { "text-color": "#2f2f2f", "text-halo-width": 2 }, { maxzoom: 14.5 }),
+      }, { "text-color": "#2f2f2f", "text-halo-width": 2 }, { maxzoom: 14.5, filter: ["==", ["get", "t"], "town"] }),
     ],
   },
 });
 map.addControl(new maplibregl.NavigationControl({ showCompass: false }), "bottom-right");
 map.dragRotate.disable();
 map.touchZoomRotate.disableRotation();
-if (!location.hash) map.once("sourcedata", async () => {
-  const { bounds } = await map.getSource(source); // the tile file knows its own extent
-  if (bounds) map.fitBounds(bounds, { padding: 20, animate: false });
-});
+if (!linked) {
+  const fit = ({ sourceId, sourceDataType }) => {
+    if (sourceId !== source || sourceDataType !== "metadata") return;
+    map.off("sourcedata", fit);
+    const { bounds } = map.getSource(source); // the tile file knows its own extent
+    if (bounds) map.fitBounds(bounds, { padding: 20, animate: false });
+  };
+  map.on("sourcedata", fit);
+}
 window.__map = map; // for the screenshot tool
 
 const base = new URL(".", new URL(DATA, location.href));

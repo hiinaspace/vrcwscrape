@@ -21,7 +21,7 @@ from scipy.spatial import KDTree
 from mapgen.citymap import draw
 
 M = 111319.49079327358  # metres per degree at the equator
-net_pkl, fill_dir, worlds, labels_pkl, out = map(Path, sys.argv[1:6])
+net_pkl, fill_dir, worlds, names_json, out = map(Path, sys.argv[1:6])
 tmp = out.with_suffix(".layers")
 tmp.mkdir(parents=True, exist_ok=True)
 t, net, towns, mass = pickle.loads(net_pkl.read_bytes())
@@ -32,7 +32,7 @@ def tick(m):
     print(f"{time.time() - t0:6.1f}s {m}", flush=True)
 
 
-def write(name, geoms, props, minzoom, maxzoom=15):
+def write(name, geoms, props, minzoom, maxzoom=16):
     """One feature per line; ``minzoom`` is a number or one per feature."""
     g = shapely.transform(np.asarray(geoms, dtype=object), lambda c: c / M)
     text = shapely.to_geojson(g)
@@ -129,43 +129,48 @@ write("homes", pads, tower, 14)
 at = shapely.get_coordinates(shapely.centroid(pads))
 rank = np.empty(len(at), int)
 rank[np.argsort(-d["visits"].to_numpy(), kind="stable")] = np.arange(len(at))
-first = np.full(len(at), 16)
-tree = KDTree(at)
-for z in range(15, 11, -1):
+first = np.full(len(at), 18)  # from zoom 18 every world may show its name
+for z in range(17, 11, -1):
     reach = 110 * 78271.5 / 2**z  # 110 px between label centres
     alive = np.flatnonzero(first <= z + 1)
     sub = KDTree(at[alive])
     near = sub.query_ball_point(at[alive], reach / 2)
     best = np.array([rank[alive[n]].min() for n in near])
     first[alive[best == rank[alive]]] = z
-first = np.minimum(first, 15)
 props = [
-    {"r": r, "id": w, "n": n, "a": a, "v": v, "k": k} | ({"w": c} if c > 1 else {})
-    for r, w, n, a, v, k, c in zip(
+    {"r": r, "id": w, "n": n, "a": a, "v": v, "k": k, "f": f}
+    | ({"w": c} if c > 1 else {})
+    for r, w, n, a, v, k, f, c in zip(
         homes["row"].to_list(),
         d["world_id"].to_list(),
         d["name"].to_list(),
         d["author_name"].to_list(),
         d["visits"].to_list(),
         rank.tolist(),
+        first.tolist(),
         crowd.tolist(),
         strict=True,
     )
 ]
-write("worlds", [shapely.Point(p) for p in at], props, first)
+write("worlds", [shapely.Point(p) for p in at], props, np.minimum(first, 16))
 
-names = pickle.loads(labels_pkl.read_bytes())["names"]
-order = np.argsort(-mass)
+# towns first, then neighbourhoods, each by size: the order in which labels win a place
+places = json.loads(names_json.read_text())
+places.sort(key=lambda p: (p["kind"] == "hood", -p["worlds"]))
 write(
     "places",
-    [shapely.Point(towns[k]) for k in order],
-    [{"n": names[k], "k": i} for i, k in enumerate(order)],
-    0,
+    [shapely.Point(p["at"]) for p in places],
+    [
+        {"n": p["name"], "k": i, "t": p["kind"]}
+        | ({"l": p["local"]} if p["local"] else {})
+        for i, p in enumerate(places)
+    ],
+    [0 if p["kind"] == "town" else 12 for p in places],
 )
 out.unlink(missing_ok=True)
 layers = [f"-L{p.stem}:{p}" for p in sorted(tmp.glob("*.geojsonl"))]
 subprocess.run(
-    ["tippecanoe", "-o", out, "-Z6", "-z15", "-r1", "--no-feature-limit"]
+    ["tippecanoe", "-o", out, "-Z6", "-z16", "-r1", "--no-feature-limit"]
     + ["--no-tile-size-limit", "--no-tiny-polygon-reduction", "-q", "--buffer=8"]
     + layers,
     check=True,

@@ -1,4 +1,4 @@
-"""Placeholder labels: town names written by hand from keywords, worlds by visits."""
+"""Placeholder labels of the first pictures; the map uses ``citymap_names.py``."""
 
 import pickle
 import sys
