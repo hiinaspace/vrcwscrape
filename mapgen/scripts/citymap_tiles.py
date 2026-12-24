@@ -9,7 +9,8 @@ so a web map library can show it without a custom projection.
 With the last two it writes the map for the search site: worlds are numbered in the
 site's index order (its ``build_index.py`` writes that file), carry no more than their
 label needs, and ``x`` marks those tagged adult or sexual. ``at.bin`` (every world's
-position) and ``map.json`` go beside the tiles.
+position) and ``map.json`` go beside the tiles, which are renamed to ``.bin``:
+Cloudflare serves byte ranges only of file types it caches, and .pmtiles is not one.
 """
 
 import hashlib
@@ -222,6 +223,7 @@ subprocess.run(
 shutil.rmtree(tmp)
 tick(f"{out} {out.stat().st_size / 1e6:.1f} MB")
 if order:
+    out = out.rename(out.with_suffix(".bin"))
     # everyone's position as two 16-bit numbers across the map, all x then all y
     where = np.empty((len(everyone), 2))
     for p, q in zip(at, homes["all"].to_list(), strict=True):
