@@ -74,9 +74,19 @@ def is_data_chunk(rel: str) -> bool:
 def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("dist", type=Path)
-    ap.add_argument("--full-parquet", type=Path, default=DATA / "worlds-2026-10-20.parquet")
-    ap.add_argument("--public-parquet", type=Path, default=DATA / "worlds-2026-10-20-public-v2.parquet")
-    ap.add_argument("--excluded", type=Path, default=Path(__file__).resolve().parent / "excluded_ids.txt")
+    ap.add_argument(
+        "--full-parquet", type=Path, default=DATA / "worlds-2026-10-20.parquet"
+    )
+    ap.add_argument(
+        "--public-parquet",
+        type=Path,
+        default=DATA / "worlds-2026-10-20-public-v2.parquet",
+    )
+    ap.add_argument(
+        "--excluded",
+        type=Path,
+        default=Path(__file__).resolve().parent / "excluded_ids.txt",
+    )
     ap.add_argument("--skip-gitleaks", action="store_true")
     a = ap.parse_args()
     dist: Path = a.dist.resolve()
@@ -98,13 +108,19 @@ def main() -> int:
     big = [(sizes[p], rels[p]) for p in files if sizes[p] > MAX_BYTES]
     if big:
         for s, r in big:
-            err(f"{r} is {s/2**20:.1f} MiB (> 25 MiB)")
+            err(f"{r} is {s / 2**20:.1f} MiB (> 25 MiB)")
     else:
         top = max(files, key=lambda p: sizes[p])
-        ok(f"largest file {rels[top]} = {sizes[top]/2**20:.2f} MiB (<= 25 MiB)")
+        ok(f"largest file {rels[top]} = {sizes[top] / 2**20:.2f} MiB (<= 25 MiB)")
 
     print("-- required files")
-    for need in ("index.html", "about.html", "about.css", "_headers", "data/manifest.json"):
+    for need in (
+        "index.html",
+        "about.html",
+        "about.css",
+        "_headers",
+        "data/manifest.json",
+    ):
         if not (dist / need).is_file():
             err(f"missing {need}")
     about = dist / "about.html"
@@ -113,19 +129,29 @@ def main() -> int:
         if "@@" in t:
             err("about.html still has @@placeholders@@ (run finalize.py)")
         else:
-            m = re.search(r"Snapshot: (?:newest scrape|data as of) <strong>([^<]+)</strong>", t)
+            m = re.search(
+                r"Snapshot: (?:newest scrape|data as of) <strong>([^<]+)</strong>", t
+            )
             ok(f"about.html stamped (snapshot {m.group(1) if m else '?'})")
         if "<!--" in t:
             err("about.html still has THUMBS markers (run finalize.py)")
         has_thumb_claim = "re-encoded previews" in t
         mj = dist / "data/manifest.json"
-        if mj.is_file() and has_thumb_claim != bool(json.loads(mj.read_text()).get("hasThumb")):
-            err(f"about.html thumbnail claim ({has_thumb_claim}) disagrees with manifest.hasThumb")
+        if mj.is_file() and has_thumb_claim != bool(
+            json.loads(mj.read_text()).get("hasThumb")
+        ):
+            err(
+                f"about.html thumbnail claim ({has_thumb_claim}) disagrees with manifest.hasThumb"
+            )
         if "mailto:hiina@hiina.space" not in t:
             err("about.html has no takedown contact")
     if (dist / "data/sem").is_dir():
         lic = dist / "data/sem/LICENSE.txt"
-        if not lic.is_file() or "Apache License" not in lic.read_text() or "CHANGES MADE" not in lic.read_text():
+        if (
+            not lic.is_file()
+            or "Apache License" not in lic.read_text()
+            or "CHANGES MADE" not in lic.read_text()
+        ):
             err("data/sem/LICENSE.txt missing or incomplete (Apache-2.0 text + notice)")
         else:
             ok("data/sem/LICENSE.txt present (Apache-2.0 text + changes notice)")
@@ -135,10 +161,14 @@ def main() -> int:
     hdr = dist / "_headers"
     if hdr.is_file():
         lines = hdr.read_text().splitlines()
-        rules = [ln for ln in lines if ln and not ln[0].isspace() and not ln.startswith("#")]
+        rules = [
+            ln for ln in lines if ln and not ln[0].isspace() and not ln.startswith("#")
+        ]
         longest = max((len(ln) for ln in lines), default=0)
         if len(rules) > MAX_HEADER_RULES or longest > 2000:
-            err(f"_headers: {len(rules)} rules (max 100), longest line {longest} (max 2000)")
+            err(
+                f"_headers: {len(rules)} rules (max 100), longest line {longest} (max 2000)"
+            )
         else:
             ok(f"_headers: {len(rules)} rules, longest line {longest}")
         if "Content-Security-Policy" not in hdr.read_text():
@@ -156,7 +186,11 @@ def main() -> int:
             continue
         if sizes[p] > 40 * 2**20:
             continue
-        b = read_maybe_gz(p) if (p.suffix == ".bin" or p.suffix == ".json") else p.read_bytes()
+        b = (
+            read_maybe_gz(p)
+            if (p.suffix == ".bin" or p.suffix == ".json")
+            else p.read_bytes()
+        )
         if p.suffix not in CODE_EXT and p.suffix != ".bin":
             continue
         n = len(IMG_HOSTS.findall(b))
@@ -184,10 +218,18 @@ def main() -> int:
     print("-- private worlds")
     t = pq.read_table(a.full_parquet, columns=["world_id", "release_status"])
     st = pc.utf8_lower(t["release_status"])
-    priv = {s[5:] if s.startswith("wrld_") else s for s in t["world_id"].filter(pc.not_equal(st, "public")).to_pylist()}
-    pub = {s[5:] if s.startswith("wrld_") else s for s in t["world_id"].filter(pc.equal(st, "public")).to_pylist()}
+    priv = {
+        s[5:] if s.startswith("wrld_") else s
+        for s in t["world_id"].filter(pc.not_equal(st, "public")).to_pylist()
+    }
+    pub = {
+        s[5:] if s.startswith("wrld_") else s
+        for s in t["world_id"].filter(pc.equal(st, "public")).to_pylist()
+    }
     privb = {s.encode() for s in priv}
-    print(f"        {len(priv):,} non-public ids and {len(pub):,} public ids in {a.full_parquet.name}")
+    print(
+        f"        {len(priv):,} non-public ids and {len(pub):,} public ids in {a.full_parquet.name}"
+    )
     ex_w, ex_a = set(), set()
     if a.excluded.is_file():
         for line in a.excluded.read_text(encoding="utf-8").splitlines():
@@ -213,7 +255,11 @@ def main() -> int:
         if ex_w or ex_a:
             if r.startswith(("data/ids/", "data/authors/", "data/meta/")):
                 doc = json.loads(b)
-                keys = set(doc) if r.startswith(("data/ids/", "data/authors/")) else set(doc["id"]) | set(doc["au"])
+                keys = (
+                    set(doc)
+                    if r.startswith(("data/ids/", "data/authors/"))
+                    else set(doc["id"]) | set(doc["au"])
+                )
                 ex_hits |= keys & (ex_w | ex_a)
             else:
                 for e in ex_w | ex_a:
@@ -225,7 +271,9 @@ def main() -> int:
         if r.startswith("data/ids/"):
             seen_pub |= found
             leak_tables |= {u.decode() for u in found & privb}
-        elif r.startswith("data/meta/"):  # only the "id" array is a world-id table; uuid-shaped user tags are reported separately
+        elif r.startswith(
+            "data/meta/"
+        ):  # only the "id" array is a world-id table; uuid-shaped user tags are reported separately
             ids_here = {x.encode() for x in json.loads(b)["id"]}
             leak_tables |= {u.decode() for u in ids_here & privb}
             for u in (found - ids_here) & privb:
@@ -235,26 +283,40 @@ def main() -> int:
                 leak_text[r.split("/")[1]] += 1
     if a.excluded.is_file():
         if ex_hits:
-            err(f"{len(ex_hits)} EXCLUDED world/author ids present in id/author/meta tables, e.g. {sorted(ex_hits)[:3]}")
+            err(
+                f"{len(ex_hits)} EXCLUDED world/author ids present in id/author/meta tables, e.g. {sorted(ex_hits)[:3]}"
+            )
         else:
-            ok(f"none of the {len(ex_w) + len(ex_a)} excluded ids ({a.excluded.name}) present in id/author/meta tables")
+            ok(
+                f"none of the {len(ex_w) + len(ex_a)} excluded ids ({a.excluded.name}) present in id/author/meta tables"
+            )
         if ex_text:
-            warn(f"excluded ids mentioned in other data files (text of other worlds): {dict(ex_text)}")
+            warn(
+                f"excluded ids mentioned in other data files (text of other worlds): {dict(ex_text)}"
+            )
     if leak_tables:
-        err(f"{len(leak_tables)} NON-PUBLIC world ids in the id/meta tables, e.g. {sorted(leak_tables)[:3]}")
+        err(
+            f"{len(leak_tables)} NON-PUBLIC world ids in the id/meta tables, e.g. {sorted(leak_tables)[:3]}"
+        )
     else:
         ok("no non-public world id in data/ids or data/meta")
     if leak_text:
-        warn(f"uuid-shaped strings equal to non-public world ids outside the id tables (user tags / description text; counts of occurrences): {dict(leak_text)}")
+        warn(
+            f"uuid-shaped strings equal to non-public world ids outside the id tables (user tags / description text; counts of occurrences): {dict(leak_text)}"
+        )
     id_seen = sum(1 for u in seen_pub if u.decode() in pub)
     n = man.get("n")
     if id_seen < 0.99 * len(pub):
-        err(f"scanner saw only {id_seen:,}/{len(pub):,} public ids in data/ids (it cannot vouch for the check)")
+        err(
+            f"scanner saw only {id_seen:,}/{len(pub):,} public ids in data/ids (it cannot vouch for the check)"
+        )
     else:
         ok(f"scanner sanity: {id_seen:,} of {len(pub):,} public ids found in data/ids")
     extra = {u.decode() for u in seen_pub} - pub
     if extra:
-        err(f"{len(extra)} ids in data/ids are not public ids of the full parquet, e.g. {sorted(extra)[:3]}")
+        err(
+            f"{len(extra)} ids in data/ids are not public ids of the full parquet, e.g. {sorted(extra)[:3]}"
+        )
     if a.public_parquet.is_file():
         npub = pq.ParquetFile(a.public_parquet).metadata.num_rows
         if n != npub:
@@ -266,8 +328,8 @@ def main() -> int:
     packs = sorted(p for p in files if rels[p].startswith("thumbs/p-"))
     if packs:
         ok(
-            f"{len(packs)} packs, {sum(sizes[p] for p in packs)/2**20:.1f} MiB, "
-            f"largest {max(sizes[p] for p in packs)/2**20:.2f} MiB; manifest.thumbs={'set' if man.get('thumbs') else 'MISSING'}"
+            f"{len(packs)} packs, {sum(sizes[p] for p in packs) / 2**20:.1f} MiB, "
+            f"largest {max(sizes[p] for p in packs) / 2**20:.2f} MiB; manifest.thumbs={'set' if man.get('thumbs') else 'MISSING'}"
         )
         if not man.get("thumbs"):
             err("thumb packs present but manifest.thumbs is empty")
@@ -282,19 +344,35 @@ def main() -> int:
         err("gitleaks not found on PATH")
     else:
         r = subprocess.run(
-            [gl, "dir", str(dist), "--no-banner", "--redact", "--exit-code", "7", "--log-level", "error"],
+            [
+                gl,
+                "dir",
+                str(dist),
+                "--no-banner",
+                "--redact",
+                "--exit-code",
+                "7",
+                "--log-level",
+                "error",
+            ],
             capture_output=True,
             text=True,
         )
         if r.returncode == 0:
             ok("gitleaks: no leaks in raw files")
         else:
-            err(f"gitleaks rc={r.returncode} on raw files:\n{r.stdout[-800:]}{r.stderr[-400:]}")
+            err(
+                f"gitleaks rc={r.returncode} on raw files:\n{r.stdout[-800:]}{r.stderr[-400:]}"
+            )
         with tempfile.TemporaryDirectory(dir=dist.parent, prefix=".chk-") as td:
             n_dec = 0
             for p in files:
                 r_ = rels[p]
-                if p.suffix == ".bin" and r_.startswith("data/") and sizes[p] < 8 * 2**20:
+                if (
+                    p.suffix == ".bin"
+                    and r_.startswith("data/")
+                    and sizes[p] < 8 * 2**20
+                ):
                     b = p.read_bytes()
                     if b[:2] == b"\x1f\x8b":
                         q = Path(td) / (r_.replace("/", "_") + ".txt")
@@ -305,7 +383,21 @@ def main() -> int:
                             pass
             rep = Path(td).parent / ".chk-gitleaks.json"
             r2 = subprocess.run(
-                [gl, "dir", td, "--no-banner", "--redact", "--exit-code", "7", "--log-level", "error", "-f", "json", "-r", str(rep)],
+                [
+                    gl,
+                    "dir",
+                    td,
+                    "--no-banner",
+                    "--redact",
+                    "--exit-code",
+                    "7",
+                    "--log-level",
+                    "error",
+                    "-f",
+                    "json",
+                    "-r",
+                    str(rep),
+                ],
                 capture_output=True,
                 text=True,
             )
@@ -316,7 +408,9 @@ def main() -> int:
                     c = Counter(x["RuleID"] for x in json.loads(rep.read_text()))
                 except Exception:
                     c = Counter({"unknown": 1})
-                warn(f"gitleaks matched user text in decompressed data (names/descriptions, values redacted; review the rule mix): {dict(c)}")
+                warn(
+                    f"gitleaks matched user text in decompressed data (names/descriptions, values redacted; review the rule mix): {dict(c)}"
+                )
             rep.unlink(missing_ok=True)
 
     print("-- summary")
@@ -327,8 +421,10 @@ def main() -> int:
         by_top[top] += sizes[p]
         cnt_top[top] += 1
     for k in sorted(by_top, key=lambda k: -by_top[k]):
-        print(f"        {k:<10} {cnt_top[k]:>6} files {by_top[k]/2**20:>9.1f} MiB")
-    print(f"        TOTAL      {len(files):>6} files {total/2**20:>9.1f} MiB   (Pages: no total cap; 20,000 files, 25 MiB/file)")
+        print(f"        {k:<10} {cnt_top[k]:>6} files {by_top[k] / 2**20:>9.1f} MiB")
+    print(
+        f"        TOTAL      {len(files):>6} files {total / 2**20:>9.1f} MiB   (Pages: no total cap; 20,000 files, 25 MiB/file)"
+    )
     print(f"        result: {len(errors)} failure(s), {len(warns)} warning(s)")
     return 1 if errors else 0
 
