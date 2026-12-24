@@ -16,11 +16,11 @@ env: SEARCH_COMMIT (informational; the code is already checked out), STATE=/stat
      DRY_RUN=1 (everything except the deploy; writes the checked dist to state), REUSE_EXTRACT=1 (skip the DB window, reuse $STATE/extract/current),
      NS=vrcw, PROJECT=worldsearch, LIVE_URL, THREADS, FLAG_TTL_MIN=20 (rolling), HISTORY_FULL=1 (rescan every upload row, ~25 min).
 """
+
 from __future__ import annotations
 
 import json
 import os
-import re
 import shutil
 import ssl
 import subprocess
@@ -43,13 +43,18 @@ LIVE_URL = os.environ.get("LIVE_URL", "https://worldsearch.hiina.space").rstrip(
 DRY = os.environ.get("DRY_RUN", "") not in ("", "0")
 REUSE = os.environ.get("REUSE_EXTRACT", "") not in ("", "0")
 THREADS = os.environ.get("THREADS", "10")
-MAX_EMBED = os.environ.get("MAX_EMBED", "30000")  # a normal week is ~10k new worlds; the guard is for a seed or model mismatch
+MAX_EMBED = os.environ.get(
+    "MAX_EMBED", "30000"
+)  # a normal week is ~10k new worlds; the guard is for a seed or model mismatch
 WRANGLER = "wrangler@4.151.3"
 SEARCH = Path(__file__).resolve().parents[1]  # <checkout>/search
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import baseline  # noqa: E402  (stdlib only)
+
 RUN_ID = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
-SECRETS = [v for k in ("DATABASE_URL", "CLOUDFLARE_API_TOKEN") if (v := os.environ.get(k))]
+SECRETS = [
+    v for k in ("DATABASE_URL", "CLOUDFLARE_API_TOKEN") if (v := os.environ.get(k))
+]
 if os.environ.get("DATABASE_URL"):
     pw = urlparse(os.environ["DATABASE_URL"]).password
     if pw:
@@ -73,7 +78,7 @@ WARNINGS: list[str] = []
 
 def say(msg: str) -> None:
     if "THUMB-WARNING" in msg:
-        WARNINGS.append(msg[msg.index("THUMB-WARNING"):])
+        WARNINGS.append(msg[msg.index("THUMB-WARNING") :])
     line = redact(f"[{time.time() - T_START:7.1f}s] {msg}")
     with _lock:
         print(line, flush=True)
@@ -94,15 +99,33 @@ class step:
         say(f"== {self.name}: {'FAILED ' if et else ''}{dt:.0f}s")
 
 
-def sh(cmd: list[str], env: dict | None = None, cwd: Path | None = None, check: bool = True, tag: str = "") -> int:
+def sh(
+    cmd: list[str],
+    env: dict | None = None,
+    cwd: Path | None = None,
+    check: bool = True,
+    tag: str = "",
+) -> int:
     e = dict(os.environ, **(env or {}))
-    say(f"$ {' '.join(c if not c.startswith('mysql://') else 'mysql://***' for c in cmd)[:300]}")
-    p = subprocess.Popen(cmd, env=e, cwd=cwd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, errors="replace")
+    say(
+        f"$ {' '.join(c if not c.startswith('mysql://') else 'mysql://***' for c in cmd)[:300]}"
+    )
+    p = subprocess.Popen(
+        cmd,
+        env=e,
+        cwd=cwd,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.STDOUT,
+        text=True,
+        errors="replace",
+    )
     for line in p.stdout:  # type: ignore[union-attr]
         say(f"{tag}{line.rstrip()}")
     rc = p.wait()
     if check and rc:
-        raise RuntimeError(f"command failed rc={rc}: {cmd[0]} {cmd[1] if len(cmd) > 1 else ''}")
+        raise RuntimeError(
+            f"command failed rc={rc}: {cmd[0]} {cmd[1] if len(cmd) > 1 else ''}"
+        )
     return rc
 
 
@@ -112,7 +135,9 @@ UVENV = {
     "UV_PYTHON_DOWNLOADS": "never",
     "UV_PYTHON": "python3.12",
     "HOME": str(STATE / "home"),
-    "HF_HOME": str(WORK / "cache/hf"),  # local copy of $STATE/cache/hf: loading 2 GB of weights straight from NFS took ~5 min
+    "HF_HOME": str(
+        WORK / "cache/hf"
+    ),  # local copy of $STATE/cache/hf: loading 2 GB of weights straight from NFS took ~5 min
     "npm_config_cache": str(WORK / "cache/npm"),
     "OMP_NUM_THREADS": THREADS,
     "PYTHONDONTWRITEBYTECODE": "1",
@@ -128,9 +153,19 @@ VENV_REFRESH = WORK / "venvs/refresh"
 VENV_BUILD = WORK / "venvs/build"
 
 
-def py(args: list[str], venv: Path = VENV_REFRESH, project: str = "refresh", env: dict | None = None, **kw) -> int:
+def py(
+    args: list[str],
+    venv: Path = VENV_REFRESH,
+    project: str = "refresh",
+    env: dict | None = None,
+    **kw,
+) -> int:
     e = {"UV_PROJECT_ENVIRONMENT": str(venv), **(env or {})}
-    return sh(["uv", "run", "--frozen", "--project", str(SEARCH / project), "python", *args], env=e, **kw)
+    return sh(
+        ["uv", "run", "--frozen", "--project", str(SEARCH / project), "python", *args],
+        env=e,
+        **kw,
+    )
 
 
 # ---- Kubernetes API (in-cluster, stdlib)
@@ -138,9 +173,16 @@ SA = Path("/var/run/secrets/kubernetes.io/serviceaccount")
 
 
 def kube(method: str, path: str):
-    host, port = os.environ["KUBERNETES_SERVICE_HOST"], os.environ.get("KUBERNETES_SERVICE_PORT", "443")
+    host, port = (
+        os.environ["KUBERNETES_SERVICE_HOST"],
+        os.environ.get("KUBERNETES_SERVICE_PORT", "443"),
+    )
     ctx = ssl.create_default_context(cafile=str(SA / "ca.crt"))
-    req = urllib.request.Request(f"https://{host}:{port}{path}", method=method, headers={"Authorization": f"Bearer {(SA / 'token').read_text().strip()}"})
+    req = urllib.request.Request(
+        f"https://{host}:{port}{path}",
+        method=method,
+        headers={"Authorization": f"Bearer {(SA / 'token').read_text().strip()}"},
+    )
     try:
         with urllib.request.urlopen(req, context=ctx, timeout=30) as r:
             return json.load(r)
@@ -156,16 +198,25 @@ def pods(selector: str | None = None) -> list[dict]:
 
 
 def parse_t(s: str) -> float:
-    return datetime.strptime(s, "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=timezone.utc).timestamp()
+    return (
+        datetime.strptime(s, "%Y-%m-%dT%H:%M:%SZ")
+        .replace(tzinfo=timezone.utc)
+        .timestamp()
+    )
 
 
 def pod_ready(p: dict | None) -> bool:
-    return bool(p) and any(c["type"] == "Ready" and c["status"] == "True" for c in p.get("status", {}).get("conditions", []))
+    return bool(p) and any(
+        c["type"] == "Ready" and c["status"] == "True"
+        for c in p.get("status", {}).get("conditions", [])
+    )
 
 
 # ---- maintenance flag (read by the scraper entrypoint; unix time in the future = skip runs)
 def flag_set(until: float) -> None:
-    with open(FLAG, "w") as f:  # in place: the flag is a single-file bind mount, no rename/delete possible
+    with open(
+        FLAG, "w"
+    ) as f:  # in place: the flag is a single-file bind mount, no rename/delete possible
         f.write(f"{int(until)}\n")
 
 
@@ -214,7 +265,11 @@ def restart_dolt(reason: str) -> None:
     while time.time() < deadline:
         time.sleep(3)
         p = kube("GET", f"/api/v1/namespaces/{NS}/pods/dolt-0")
-        if p and (not old or p["metadata"]["uid"] != old["metadata"]["uid"]) and pod_ready(p):
+        if (
+            p
+            and (not old or p["metadata"]["uid"] != old["metadata"]["uid"])
+            and pod_ready(p)
+        ):
             say("dolt-0 Ready")
             time.sleep(3)
             return
@@ -242,7 +297,9 @@ def restore_cache(name: str, key: str, d: Path) -> None:
     if ok:
         sh(["tar", "-xf", str(tar), "-C", str(d.parent)], tag=f"[cache {name}] ")
     CACHES[name] = (key, d, ok)
-    say(f"cache {name} {key}: {'restored from state' if ok else 'cold (will be downloaded and saved)'}")
+    say(
+        f"cache {name} {key}: {'restored from state' if ok else 'cold (will be downloaded and saved)'}"
+    )
 
 
 def save_cache(name: str) -> None:
@@ -256,7 +313,9 @@ def save_cache(name: str) -> None:
         if old.name != f"{name}-{key}.tar":
             old.unlink()
     CACHES[name] = (key, d, True)
-    say(f"cache {name} saved ({(STATE / f'cache/{name}-{key}.tar').stat().st_size / 1e6:.0f} MB)")
+    say(
+        f"cache {name} saved ({(STATE / f'cache/{name}-{key}.tar').stat().st_size / 1e6:.0f} MB)"
+    )
 
 
 def restore_hf() -> None:
@@ -277,17 +336,48 @@ def save_hf() -> None:
 # ---- phases
 def prep_deps() -> None:
     with step("deps: caches + uv sync (refresh, build) + npm ci"):
-        restore_cache("uv", _key((SEARCH / "refresh/uv.lock").read_bytes(), (SEARCH / "build/uv.lock").read_bytes()), WORK / "cache/uv")
-        restore_cache("npm", _key((SEARCH / "web/package-lock.json").read_bytes(), WRANGLER.encode()), WORK / "cache/npm")
+        restore_cache(
+            "uv",
+            _key(
+                (SEARCH / "refresh/uv.lock").read_bytes(),
+                (SEARCH / "build/uv.lock").read_bytes(),
+            ),
+            WORK / "cache/uv",
+        )
+        restore_cache(
+            "npm",
+            _key((SEARCH / "web/package-lock.json").read_bytes(), WRANGLER.encode()),
+            WORK / "cache/npm",
+        )
         for proj, venv in (("refresh", VENV_REFRESH), ("build", VENV_BUILD)):
-            sh(["uv", "sync", "--frozen", "--project", str(SEARCH / proj)], env={"UV_PROJECT_ENVIRONMENT": str(venv)}, tag=f"[sync {proj}] ")
-        sh(["npm", "ci", "--no-audit", "--no-fund", "--prefer-offline"], cwd=SEARCH / "web", tag="[npm] ")
+            sh(
+                ["uv", "sync", "--frozen", "--project", str(SEARCH / proj)],
+                env={"UV_PROJECT_ENVIRONMENT": str(venv)},
+                tag=f"[sync {proj}] ",
+            )
+        sh(
+            ["npm", "ci", "--no-audit", "--no-fund", "--prefer-offline"],
+            cwd=SEARCH / "web",
+            tag="[npm] ",
+        )
         save_cache("uv")
 
 
 def pin_head() -> dict:
-    r = subprocess.run(["uv", "run", "--frozen", "--project", str(SEARCH / "refresh"), "python", str(SEARCH / "refresh/dbhead.py")],
-                       env={**os.environ, "UV_PROJECT_ENVIRONMENT": str(VENV_REFRESH)}, capture_output=True, text=True)
+    r = subprocess.run(
+        [
+            "uv",
+            "run",
+            "--frozen",
+            "--project",
+            str(SEARCH / "refresh"),
+            "python",
+            str(SEARCH / "refresh/dbhead.py"),
+        ],
+        env={**os.environ, "UV_PROJECT_ENVIRONMENT": str(VENV_REFRESH)},
+        capture_output=True,
+        text=True,
+    )
     if r.returncode:
         raise RuntimeError("dbhead failed: " + redact(r.stderr[-500:]))
     return json.loads(r.stdout.strip().splitlines()[-1])
@@ -319,14 +409,22 @@ def extract_window(ex: Path) -> dict:
             except (baseline.NoNewData, baseline.DataStale) as e:
                 early.append(e)
             except Exception as e:  # noqa: BLE001
-                say(f"WARNING: early head check failed: {e} (the pin after the restart decides)")
+                say(
+                    f"WARNING: early head check failed: {e} (the pin after the restart decides)"
+                )
 
         bg = threading.Thread(target=bgdeps)
         bg.start()
         with step("window: wait for scrape pods to finish"):
-            deadline = time.time() + 30 * 60  # a wave-week scrape runs 20-25 min and may have started before the flag was opened
+            deadline = (
+                time.time() + 30 * 60
+            )  # a wave-week scrape runs 20-25 min and may have started before the flag was opened
             while not early:
-                busy = [p["metadata"]["name"] for p in pods("app=vrcw-scrape") if p["status"].get("phase") in ("Running", "Pending")]
+                busy = [
+                    p["metadata"]["name"]
+                    for p in pods("app=vrcw-scrape")
+                    if p["status"].get("phase") in ("Running", "Pending")
+                ]
                 if not busy:
                     break
                 if time.time() > deadline:
@@ -340,10 +438,21 @@ def extract_window(ex: Path) -> dict:
             raise early[0]
         with step("window: fresh dolt-0"):
             d = kube("GET", f"/api/v1/namespaces/{NS}/pods/dolt-0")
-            done = [parse_t(c["state"]["terminated"]["finishedAt"]) for p in pods("app=vrcw-scrape") for c in p["status"].get("containerStatuses", []) if c.get("state", {}).get("terminated")]
-            started = parse_t(d["status"]["startTime"]) if d and d["status"].get("startTime") else 0
+            done = [
+                parse_t(c["state"]["terminated"]["finishedAt"])
+                for p in pods("app=vrcw-scrape")
+                for c in p["status"].get("containerStatuses", [])
+                if c.get("state", {}).get("terminated")
+            ]
+            started = (
+                parse_t(d["status"]["startTime"])
+                if d and d["status"].get("startTime")
+                else 0
+            )
             if d and pod_ready(d) and done and started > max(done):
-                say("dolt-0 started after the last scrape ended: heap is fresh, no restart needed")
+                say(
+                    "dolt-0 started after the last scrape ended: heap is fresh, no restart needed"
+                )
             else:
                 restart_dolt("fresh heap for the extract")
         with step("window: pin commit"):
@@ -354,31 +463,77 @@ def extract_window(ex: Path) -> dict:
         url = urlunparse(u._replace(path="/vrcwscrape/" + head["hash"]))
         D = SEARCH / "data"
         with step("extract: ETL (full + public parquet)"):
-            py([str(D / "etl_search.py"), "--database-url", url, "--output", str(new / "worlds-full.parquet")], tag="[etl] ")
+            py(
+                [
+                    str(D / "etl_search.py"),
+                    "--database-url",
+                    url,
+                    "--output",
+                    str(new / "worlds-full.parquet"),
+                ],
+                tag="[etl] ",
+            )
         with step("extract: recent popularity"):
-            py([str(D / "recent_popularity.py"), "--database-url", url, "--input", str(new / "worlds-full-public.parquet"),
-                "--output", str(new / "public-v2.parquet")], tag="[recent] ")
+            py(
+                [
+                    str(D / "recent_popularity.py"),
+                    "--database-url",
+                    url,
+                    "--input",
+                    str(new / "worlds-full-public.parquet"),
+                    "--output",
+                    str(new / "public-v2.parquet"),
+                ],
+                tag="[recent] ",
+            )
         with step("extract: upload/metrics history"):
-            py([str(D / "history_extract.py"), "--database-url", url, "--base", str(STATE / "history-base"), str(new / "public-v2.parquet"), str(new / "history")], tag="[hist] ")
-        (new / "extract.json").write_text(json.dumps({**head, "extractedAt": datetime.now(timezone.utc).isoformat(timespec="seconds")}))
+            py(
+                [
+                    str(D / "history_extract.py"),
+                    "--database-url",
+                    url,
+                    "--base",
+                    str(STATE / "history-base"),
+                    str(new / "public-v2.parquet"),
+                    str(new / "history"),
+                ],
+                tag="[hist] ",
+            )
+        (new / "extract.json").write_text(
+            json.dumps(
+                {
+                    **head,
+                    "extractedAt": datetime.now(timezone.utc).isoformat(
+                        timespec="seconds"
+                    ),
+                }
+            )
+        )
         return head
     finally:
         if bg and bg.is_alive():
             bg.join()
         try:
             if early:
-                shutil.rmtree(new, ignore_errors=True)  # nothing was read from Dolt: no heap to free
+                shutil.rmtree(
+                    new, ignore_errors=True
+                )  # nothing was read from Dolt: no heap to free
             else:
                 with step("window: restart dolt-0 (free the extract heap)"):
                     restart_dolt("release memory after the extract")
         except Exception as e:  # noqa: BLE001
-            say(f"WARNING: post-window dolt restart failed: {e} (dolt-restart cron will do it)")
+            say(
+                f"WARNING: post-window dolt restart failed: {e} (dolt-restart cron will do it)"
+            )
         flag_clear()  # only now: a scraper admitted earlier could have its database deleted by the restart
 
 
 def live_manifest() -> dict | None:
     try:
-        req = urllib.request.Request(f"{LIVE_URL}/data/manifest.json?cb={int(time.time())}", headers={"User-Agent": "vrcw-search-refresh/1"})
+        req = urllib.request.Request(
+            f"{LIVE_URL}/data/manifest.json?cb={int(time.time())}",
+            headers={"User-Agent": "vrcw-search-refresh/1"},
+        )
         with urllib.request.urlopen(req, timeout=30) as r:
             return json.load(r)
     except Exception as e:  # noqa: BLE001
@@ -387,7 +542,9 @@ def live_manifest() -> dict | None:
 
 
 def main() -> int:
-    say(f"run {RUN_ID} DRY_RUN={int(DRY)} REUSE_EXTRACT={int(REUSE)} code={os.environ.get('SEARCH_COMMIT', '?')[:10]} host={os.uname().nodename}")
+    say(
+        f"run {RUN_ID} DRY_RUN={int(DRY)} REUSE_EXTRACT={int(REUSE)} code={os.environ.get('SEARCH_COMMIT', '?')[:10]} host={os.uname().nodename}"
+    )
     if not REUSE:
         flag_open()  # before anything slow: the 03:30 scrape must see it even if setup stalls (cleared in extract_window, and in finally)
     ok = False
@@ -396,12 +553,16 @@ def main() -> int:
         for d in ("cache/hf", "extract", "dists", "emb", "thumbs"):
             (STATE / d).mkdir(parents=True, exist_ok=True)
         ex = STATE / "extract/current"
-        hf_thread = threading.Thread(target=restore_hf, daemon=True)  # a no-op run must not wait for the 2 GB copy at exit
+        hf_thread = threading.Thread(
+            target=restore_hf, daemon=True
+        )  # a no-op run must not wait for the 2 GB copy at exit
         hf_thread.start()
         with step("baseline: reconcile with the live site"):
             lm = baseline.fetch_live(LIVE_URL)
             dj = baseline.reconcile(STATE, lm["version"], lm, say)
-            say(f"live {lm['version']} = deployed.json (commit {str(dj.get('commit'))[:10]}, deployed {dj.get('deployedAt')})")
+            say(
+                f"live {lm['version']} = deployed.json (commit {str(dj.get('commit'))[:10]}, deployed {dj.get('deployedAt')})"
+            )
         if REUSE:
             prep_deps()
             head = json.loads((ex / "extract.json").read_text())
@@ -421,8 +582,23 @@ def main() -> int:
 
         with step("filter: removal list"):
             filtered = build / "filtered.public.parquet"
-            r = subprocess.run(["uv", "run", "--frozen", "--project", str(SEARCH / "build"), "python", str(SEARCH / "deploy/filter_parquet.py"), str(pub), str(excl), str(filtered)],
-                               env={**os.environ, "UV_PROJECT_ENVIRONMENT": str(VENV_BUILD)}, capture_output=True, text=True)
+            r = subprocess.run(
+                [
+                    "uv",
+                    "run",
+                    "--frozen",
+                    "--project",
+                    str(SEARCH / "build"),
+                    "python",
+                    str(SEARCH / "deploy/filter_parquet.py"),
+                    str(pub),
+                    str(excl),
+                    str(filtered),
+                ],
+                env={**os.environ, "UV_PROJECT_ENVIRONMENT": str(VENV_BUILD)},
+                capture_output=True,
+                text=True,
+            )
             if r.returncode:
                 raise RuntimeError("filter_parquet failed: " + r.stderr[-400:])
             removed = int(r.stdout.strip().splitlines()[-1])
@@ -431,47 +607,151 @@ def main() -> int:
 
         hf_thread.join()
         with step("embeddings: delta (CPU fp32) + static bits"):
-            py([str(SEARCH / "refresh/embed_delta.py"), "--parquet", str(bpq), "--state", str(STATE / "emb"), "--out", str(build / "emb"), "--max-embed", MAX_EMBED], tag="[emb] ")
+            py(
+                [
+                    str(SEARCH / "refresh/embed_delta.py"),
+                    "--parquet",
+                    str(bpq),
+                    "--state",
+                    str(STATE / "emb"),
+                    "--out",
+                    str(build / "emb"),
+                    "--max-embed",
+                    MAX_EMBED,
+                ],
+                tag="[emb] ",
+            )
             save_hf()
         with step("thumbnails: encode new shas"):
-            py([str(SEARCH / "refresh/thumbs_delta.py"), "--parquet", str(bpq), "--state", str(STATE / "thumbs"), "--images", str(IMAGES),
-                "--out", str(build / "thumbs_new.parquet"), "--workers", THREADS], tag="[thumbs] ")
+            py(
+                [
+                    str(SEARCH / "refresh/thumbs_delta.py"),
+                    "--parquet",
+                    str(bpq),
+                    "--state",
+                    str(STATE / "thumbs"),
+                    "--images",
+                    str(IMAGES),
+                    "--out",
+                    str(build / "thumbs_new.parquet"),
+                    "--workers",
+                    THREADS,
+                ],
+                tag="[thumbs] ",
+            )
         with step("build: index + neighbours + semantic + packs + web"):
             dist = build / "dist"
-            sh(["bash", str(SEARCH / "build.sh"), str(bpq), str(build / "emb/gemma2_full_f16.npy"), str(build / "emb/ids.parquet")],
-               env={"DIST": str(dist), "WORK": str(build / "work"), "BUILD_VENV": str(VENV_BUILD), "THUMBS": "/nonexistent",
-                    "THUMB_STATE": str(STATE / "thumbs"), "THUMB_NEW": str(build / "thumbs_new.parquet"),
-                    "STATIC_DIR": str(build / "emb/static"), "PUBLISH_PQ": str(bpq), "HISTORY": str(ex / "history"),
-                    "FINALIZE_ARGS": f"--asof {head['time']} --commit {head['hash']}"}, tag="[build] ")
+            sh(
+                [
+                    "bash",
+                    str(SEARCH / "build.sh"),
+                    str(bpq),
+                    str(build / "emb/gemma2_full_f16.npy"),
+                    str(build / "emb/ids.parquet"),
+                ],
+                env={
+                    "DIST": str(dist),
+                    "WORK": str(build / "work"),
+                    "BUILD_VENV": str(VENV_BUILD),
+                    "THUMBS": "/nonexistent",
+                    "THUMB_STATE": str(STATE / "thumbs"),
+                    "THUMB_NEW": str(build / "thumbs_new.parquet"),
+                    "STATIC_DIR": str(build / "emb/static"),
+                    "PUBLISH_PQ": str(bpq),
+                    "HISTORY": str(ex / "history"),
+                    "FINALIZE_ARGS": f"--asof {head['time']} --commit {head['hash']}",
+                },
+                tag="[build] ",
+            )
         with step("gate"):
-            rc = py([str(SEARCH / "refresh/gate.py"), "--dist", str(dist), "--public", str(bpq), "--full", str(full), "--excluded", str(excl),
-                     "--deployed-ids", str(STATE / "deployed-ids.parquet"), "--thumb-state", str(STATE / "thumbs"), "--live-url", LIVE_URL,
-                     "--search", str(SEARCH), "--deployed-json", str(STATE / "deployed.json"), "--extract-dir", str(STATE / "extract"),
-                     "--report", str(STATE / "runs" / f"{RUN_ID}.gate.json")],
-                    venv=VENV_BUILD, project="build", check=False, tag="[gate] ")
+            rc = py(
+                [
+                    str(SEARCH / "refresh/gate.py"),
+                    "--dist",
+                    str(dist),
+                    "--public",
+                    str(bpq),
+                    "--full",
+                    str(full),
+                    "--excluded",
+                    str(excl),
+                    "--deployed-ids",
+                    str(STATE / "deployed-ids.parquet"),
+                    "--thumb-state",
+                    str(STATE / "thumbs"),
+                    "--live-url",
+                    LIVE_URL,
+                    "--search",
+                    str(SEARCH),
+                    "--deployed-json",
+                    str(STATE / "deployed.json"),
+                    "--extract-dir",
+                    str(STATE / "extract"),
+                    "--report",
+                    str(STATE / "runs" / f"{RUN_ID}.gate.json"),
+                ],
+                venv=VENV_BUILD,
+                project="build",
+                check=False,
+                tag="[gate] ",
+            )
             if rc:
                 raise RuntimeError("GATE FAILED: no deploy")
         man = json.loads((dist / "data/manifest.json").read_text())
         ddir = STATE / "dists" / f"{RUN_ID}.tar"
-        with step("save checked dist to state (one tarball: NFS is slow for small files)"):
+        with step(
+            "save checked dist to state (one tarball: NFS is slow for small files)"
+        ):
             (STATE / "dists").mkdir(exist_ok=True)
             sh(["tar", "-cf", str(ddir) + ".part", "-C", str(dist), "."])
             Path(str(ddir) + ".part").rename(ddir)
             for old in sorted(STATE.glob("dists/*.tar"))[:-2]:
                 old.unlink()
-            say(f"kept dists: {sorted(p.name for p in (STATE / 'dists').glob('*.tar'))}")
+            say(
+                f"kept dists: {sorted(p.name for p in (STATE / 'dists').glob('*.tar'))}"
+            )
         if DRY:
             with step("deploy: skipped (DRY_RUN); wrangler smoke"):
-                sh(["npx", "--yes", WRANGLER, "--version"], check=False, tag="[wrangler] ")
+                sh(
+                    ["npx", "--yes", WRANGLER, "--version"],
+                    check=False,
+                    tag="[wrangler] ",
+                )
                 save_cache("npm")
-            say(f"DRY_RUN done: checked dist tarball at {ddir} (manifest version {man['version']})")
+            say(
+                f"DRY_RUN done: checked dist tarball at {ddir} (manifest version {man['version']})"
+            )
         else:
-            pending = {"version": man["version"], "commit": head["hash"], "commitTime": head["time"], "run": RUN_ID, "deployedAt": baseline.now_iso()}
+            pending = {
+                "version": man["version"],
+                "commit": head["hash"],
+                "commitTime": head["time"],
+                "run": RUN_ID,
+                "deployedAt": baseline.now_iso(),
+            }
             with step("deploy: record pending baseline (before wrangler)"):
-                baseline.write_pending(STATE, bpq, pending, drift_src=ex / baseline.DRIFT_FILE)  # public ids + meta, fsynced; reconciled against the live manifest at the next start
+                baseline.write_pending(
+                    STATE, bpq, pending, drift_src=ex / baseline.DRIFT_FILE
+                )  # public ids + meta, fsynced; reconciled against the live manifest at the next start
             with step("deploy: wrangler pages deploy"):
-                sh(["npx", "--yes", WRANGLER, "pages", "deploy", str(dist), "--project-name", PROJECT, "--branch", "main",
-                    "--commit-dirty=true", "--commit-message", f"refresh dolt {head['hash'][:10]}"], tag="[wrangler] ")
+                sh(
+                    [
+                        "npx",
+                        "--yes",
+                        WRANGLER,
+                        "pages",
+                        "deploy",
+                        str(dist),
+                        "--project-name",
+                        PROJECT,
+                        "--branch",
+                        "main",
+                        "--commit-dirty=true",
+                        "--commit-message",
+                        f"refresh dolt {head['hash'][:10]}",
+                    ],
+                    tag="[wrangler] ",
+                )
                 try:
                     save_cache("npm")
                 except Exception as e:  # noqa: BLE001
@@ -483,10 +763,14 @@ def main() -> int:
                         break
                     time.sleep(10)
                 else:
-                    raise RuntimeError(f"DEPLOYED BUT NOT VERIFIED: wrangler succeeded but the live manifest is not at {man['version']} after 10 min; "
-                                       "pending-deploy is kept and the next run reconciles it against the live site")
+                    raise RuntimeError(
+                        f"DEPLOYED BUT NOT VERIFIED: wrangler succeeded but the live manifest is not at {man['version']} after 10 min; "
+                        "pending-deploy is kept and the next run reconciles it against the live site"
+                    )
                 baseline.promote(STATE)
-                say(f"baseline promoted: deployed.json = version {man['version']}, commit {head['hash'][:10]}")
+                say(
+                    f"baseline promoted: deployed.json = version {man['version']}, commit {head['hash'][:10]}"
+                )
         ok = True
         return 0
     except baseline.NoNewData as e:
@@ -502,10 +786,23 @@ def main() -> int:
         say("---- timings ----")
         for n, s in TIMINGS:
             say(f"{s:8.0f}s  {n}")
-        for w in list(WARNINGS):  # a copy: say() appends THUMB-WARNING lines to WARNINGS, so iterating it live never ends
+        for w in list(
+            WARNINGS
+        ):  # a copy: say() appends THUMB-WARNING lines to WARNINGS, so iterating it live never ends
             say(w)
         say(f"{total:8.0f}s  TOTAL ({'ok' if ok else 'FAILED'})")
-        (STATE / "runs" / f"{RUN_ID}.json").write_text(json.dumps({"ok": ok, "dry": DRY, "noop": noop, "warnings": WARNINGS, "total": total, "steps": TIMINGS}))
+        (STATE / "runs" / f"{RUN_ID}.json").write_text(
+            json.dumps(
+                {
+                    "ok": ok,
+                    "dry": DRY,
+                    "noop": noop,
+                    "warnings": WARNINGS,
+                    "total": total,
+                    "steps": TIMINGS,
+                }
+            )
+        )
         shutil.rmtree(WORK / "build", ignore_errors=True) if ok else None
 
 
