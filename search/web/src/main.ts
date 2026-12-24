@@ -110,6 +110,13 @@ async function boot() {
     unload: () => { sem = null; },
     onState: (s) => { semOn = s === "on"; if (booted) void refresh(); },
   });
+  // the test site takes the same address parameters: open the map with this search
+  $("#map-beta").addEventListener("click", (e) => {
+    const u = new URL((e.currentTarget as HTMLAnchorElement).href), p = new URLSearchParams(location.search);
+    p.set("view", "map");
+    u.search = p.toString();
+    (e.currentTarget as HTMLAnchorElement).href = u.href;
+  });
   $("#fbtn").addEventListener("click", () => document.body.classList.toggle("drawer"));
   $("#more").addEventListener("click", () => void loadMore());
   $("#sorts").addEventListener("click", (e) => {

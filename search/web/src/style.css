@@ -225,3 +225,9 @@ main{min-width:0}
 .rk{display:block;flex-basis:100%;font-size:10px;color:var(--dim);margin-left:38px}
 .mrow.big .m{flex-wrap:wrap}
 .mrow:not(.big) .rk{display:none}
+
+/* ---- link to the map beta on the test site */
+.mapbeta{flex:none;display:flex;gap:6px;align-items:center;padding:6px 12px;border:1px solid var(--line);border-radius:8px;background:var(--card);text-decoration:none;white-space:nowrap}
+.mapbeta:hover{border-color:var(--acc)}
+.mapbeta small{padding:1px 6px;border-radius:8px;background:var(--acc-t);color:var(--acc);font-size:11px}
+@media (max-width:760px){.mapbeta{order:2;padding:8px 10px}}
