@@ -16,9 +16,9 @@ TOWNS = """
 5 Hub Central|6 Horror Hollow|7 Winterton|8 Bedroom Point|9 Furry Harbor
 10 Korea Town/한국마을|11 Beachside|12 Pinewood|13 Hangout Hills
 14 Roleplay City|15 Exhibition Park/展示公園|16 Fursona Point|17 Voidfields
-18 Japan Plaza/集会広場|19 Afterdark|20 Sakura Coast/桜海岸|21 Airfield Island
+18 Japan Plaza/集会広場|19 Afterdark|20 Sakura Coast/桜海岸|21 Airfield
 22 Bar Street/酒場横丁|23 Cuddle Cove|24 Avatar Exchange|25 Galactic Outpost
-26 Speedway|27 Fitting Rooms/試着街|28 Apartment Row|29 Testlands|30 Game Island
+26 Speedway|27 Fitting Rooms/試着街|28 Apartment Row|29 Testlands|30 Arcade Town
 31 Chinese Quarter/中文区|32 Avatar City|33 Gallery Row|34 Pizzeria Flats
 35 Box Hill
 """

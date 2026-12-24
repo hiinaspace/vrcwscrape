@@ -125,14 +125,18 @@ tower = [
 ]
 write("homes", pads, tower, 14)
 
-# A world's name first shows at the zoom where it is the most visited one around it.
+# A world's name first shows at the zoom where it has enough visits by the measure of
+# the whole map and is the most visited one around it. Without the first rule a world
+# nobody visits, alone in a field, is labelled beside the towns.
+ENOUGH = {12: 3e6, 13: 1e6, 14: 1e5, 15: 1e4, 16: 1e3, 17: 1e2}
 at = shapely.get_coordinates(shapely.centroid(pads))
 rank = np.empty(len(at), int)
 rank[np.argsort(-d["visits"].to_numpy(), kind="stable")] = np.arange(len(at))
+seen = d["visits"].fill_null(0).to_numpy()
 first = np.full(len(at), 18)  # from zoom 18 every world may show its name
 for z in range(17, 11, -1):
     reach = 110 * 78271.5 / 2**z  # 110 px between label centres
-    alive = np.flatnonzero(first <= z + 1)
+    alive = np.flatnonzero(seen >= ENOUGH[z])
     sub = KDTree(at[alive])
     near = sub.query_ball_point(at[alive], reach / 2)
     best = np.array([rank[alive[n]].min() for n in near])
